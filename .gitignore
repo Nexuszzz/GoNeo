@@ -18,7 +18,7 @@ local.properties
 Thumbs.db
 
 # Compiled binaries & distributable APKs (built locally via .\build.ps1)
-dist/
+/dist/*
 *.apk
 *.aab
 *.ap_
@@ -26,3 +26,6 @@ dist/
 *.class
 *.log
 *.hprof
+
+# APK arm64 yang dibagikan bersama kode proyek
+!/dist/SKOM-DRONE-2.0.1-arm64-debug.apk

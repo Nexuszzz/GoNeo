@@ -2,6 +2,10 @@
 
 Aplikasi kontrol Android multi-drone yang menyatukan kontrol **DJI Neo 1** (Wi-Fi DUML/WLM + USB-C O4 RC-N3) dan **DJI Tello** (UDP + misi otonom + perintah suara Vosk) dalam satu hub terisolasi proses (`:app`, `:neo`, `:tello`), lengkap dengan deteksi orang lokal berbasis **EfficientDet-Lite0 INT8 (Google AI Edge LiteRT + XNNPACK)** dan peringatan suara kustom.
 
+## Unduh APK
+
+[Unduh SKOM DRONE 2.0.1 arm64 debug (65,8 MB)](https://github.com/Nexuszzz/GoNeo/raw/refs/heads/main/dist/SKOM-DRONE-2.0.1-arm64-debug.apk)
+
 ## Arsitektur Modul
 
 | Modul | Proses Android | Peran Utama |
@@ -34,4 +38,4 @@ Prasyarat: **JDK 17+** dan **Android SDK Platform 35** (`compileSdk 35`, `minSdk
 .\gradlew.bat :app:assembleDebug
 ```
 
-Hasil APK akan tersimpan di `dist/SKOM-DRONE-2.0.1-arm64-debug.apk` dan `dist/SKOM-DRONE-2.0.1-universal-debug.apk` (dikecualikan dari Git karena ukuran > 100 MB untuk versi universal).
+Hasil APK akan tersimpan di `dist/SKOM-DRONE-2.0.1-arm64-debug.apk` dan `dist/SKOM-DRONE-2.0.1-universal-debug.apk`. APK arm64 2.0.1 disertakan dalam repositori melalui tautan unduhan di atas. APK universal tetap dikecualikan dari Git karena ukurannya > 100 MB.

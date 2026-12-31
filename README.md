@@ -10,8 +10,11 @@ Drone --Wi-Fi / RC-N3--> HP pilot --data seluler--> LiveKit --> browser penonton
                               +---- minta sesi ----> web/ --- PIN-+
 ```
 
+**Mau belajar cara RTH-nya?** Buka [`belajar-vgps/`](belajar-vgps/README.md): penjelasan, contoh Python yang bisa dijalankan tanpa drone, dan [spesifikasi untuk AI](belajar-vgps/SPEK-UNTUK-AI.md).
+
 | Folder | Isi |
 |---|---|
+| `belajar-vgps/` | Cara drone pulang tanpa GPS, untuk teman dan AI lain. |
 | `aplikasi/` | Aplikasi Android. Modul baru: `siaran/`. Terpasang sebagai **SKOM SIARAN**, berdampingan dengan SKOM DRONE asli. |
 | `web/` | Halaman nonton dan pembuat PIN/token. Bisa dipasang di Vercel atau VPS. |
 

@@ -38,7 +38,7 @@ public final class VoiceControl implements AutoCloseable {
     private final VoiceCommand gate = new VoiceCommand();
     private Model model; private Recognizer recognizer;
     private SpeechService mic; private SpeechStreamService replay;
-    private boolean wanted, loading, closed; private int session;
+    private boolean wanted, loading, closed, quiet, stopOnly; private int session;
     private volatile String heard = ""; private volatile long heardAt;
     private volatile long loadMs;
 
@@ -50,10 +50,20 @@ public final class VoiceControl implements AutoCloseable {
     public long heardAt() { return heardAt; }
     public long loadMs() { return loadMs; }
 
+    /**
+     * The phone itself is talking: stop feeding the recogniser, so its own voice can never become a command.
+     * Afterwards it starts with a clean sentence. The buttons keep working all the time.
+     */
+    public void quiet(boolean value) {
+        if (quiet == value) return; quiet = value;
+        if (mic != null) { if (!value) mic.reset(); mic.setPause(value); }
+    }
     /** Start the microphone (RECORD_AUDIO must be granted). Loads the model on first use. */
-    public void start() { open(null); }
+    public void start() { stopOnly = false; open(null); }
+    /** Another part of the app owns the microphone and passes its sound on; only the word "stop" is reported. */
+    public void listenForStop(InputStream pcm) { stopOnly = true; open(pcm); }
     /** Feed 16 kHz mono 16-bit PCM instead of the microphone; same recognition and command path. */
-    public void replay(InputStream pcm) { open(pcm); }
+    public void replay(InputStream pcm) { stopOnly = false; open(pcm); }
     private void open(InputStream pcm) {
         if (closed) return;
         wanted = true;
@@ -89,15 +99,16 @@ public final class VoiceControl implements AutoCloseable {
         };
         try {
             if (pcm != null) { replay = new SpeechStreamService(recognizer, pcm, RATE); replay.start(l); }
-            else { mic = new SpeechService(recognizer, RATE); mic.startListening(l); }
-            listener.status("Mic ON · ucapkan \"take off\" atau \"landing\"");
+            else { mic = new SpeechService(recognizer, RATE); mic.startListening(l); mic.setPause(quiet); }
+            if (!stopOnly) listener.status("Mic ON · ucapkan \"take off\" atau \"landing\"");
         } catch (IOException | RuntimeException e) {
             mic = null; replay = null; wanted = false; listener.status("Mikrofon tidak bisa dibuka: " + e.getMessage());
         }
     }
     private void result(String json) {
         String text = VoiceCommand.text(json);
-        if (text.isEmpty() || text.equals("[unk]")) return;
+        if (stopOnly) { if (VoiceCommand.stop(json)) listener.command(VoiceCommand.Action.STOP, text); return; }
+        if (quiet || text.isEmpty() || text.equals("[unk]")) return;
         heard = text; heardAt = SystemClock.elapsedRealtime();
         VoiceCommand.Action action = gate.accept(json, heardAt);
         if (action != null) listener.command(action, text);

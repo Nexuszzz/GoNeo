@@ -18,11 +18,11 @@
       <button id="photo" class="media-key" aria-label="Ambil foto" disabled><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg></button>
       <button id="record" class="media-key" aria-label="Rekam video" disabled><i></i></button>
       <button id="sound" class="media-key" aria-label="Suara deteksi"><svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4Z"/><path class="waves" d="M16 9q3 3 0 6M19 6q6 6 0 12"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button><button id="ai-toggle" class="ai-toggle" aria-label="Aktifkan atau matikan deteksi orang">AI OFF</button><span>INPUT</span><button id="gain-button" aria-label="Ubah amplitudo input">25<small>%</small><i></i></button></div>
-  <div class="capture-hud"><b id="rec-time" hidden></b><span id="capture-label" hidden></span><span id="people-count" hidden></span></div>
+  <div class="capture-hud"><b id="siaran-badge" hidden></b><b id="rec-time" hidden></b><span id="capture-label" hidden></span><span id="people-count" hidden></span></div>
   </header>
   <section class="flight-stage" aria-label="Panel kontrol manual">
     <div class="stage-header"><div><span class="eyebrow" id="stage-label">SIMULASI LOKAL</span><p id="stage-caption">Latihan input sebelum menghubungkan drone.</p></div><div class="heading">N<span class="compass-line"></span><small>DEPAN DRONE</small></div></div>
-    <div class="field" aria-hidden="true"><div class="field-grid"></div><div class="range r1"></div><div class="range r2"></div><div class="crosshair"></div><div id="sim-drone" class="sim-drone"><div class="drone-glow"></div><svg><use href="#i-drone"/></svg><span>NEO 01</span></div><span class="origin">H</span></div>
+    <div class="field" aria-hidden="true"><div class="field-grid"></div><div class="range r1"></div><div class="range r2"></div><div class="crosshair"></div><div id="sim-drone" class="sim-drone"><div class="drone-glow"></div><svg><use href="#i-drone"/></svg><span>NEO 01</span></div><div id="sim-orang" class="sim-orang" hidden><i></i><span>ORANG</span></div><span class="origin">H</span></div>
     <div class="center-note" id="center-note"><span class="tiny-line"></span><span id="center-text">SIMULATOR · BUKAN VIDEO KAMERA</span></div>
     <div class="direction-controls" aria-label="Gerak horizontal">
       <span class="control-caption">GERAK · TAHAN</span>
@@ -31,7 +31,9 @@
     <div class="altitude-controls" aria-label="Gerak vertikal dan yaw"><span class="control-caption">TINGGI &amp; YAW · TAHAN</span><button class="key" data-key="R" aria-label="R naik"><strong>R</strong><span>Naik</span></button><button class="key" data-key="F" aria-label="F turun"><strong>F</strong><span>Turun</span></button><button class="key yaw-key" data-yaw="-1" aria-label="Putar kiri"><strong>↺</strong><span>Yaw L</span></button><button class="key yaw-key" data-yaw="1" aria-label="Putar kanan"><strong>↻</strong><span>Yaw R</span></button></div>
     <div class="stage-bottom"><div class="input-meter"><div><i id="meter-x"></i></div><b id="input-value">NETRAL</b></div></div>
   </section>
+  <div id="suara-teks" class="suara-teks" role="status" hidden></div>
   <footer class="bottom-bar">
+    <div class="suara-bar"><button id="tanya" aria-label="Tanya kopilot tentang gambar dan drone">Tanya</button><button id="suruh" aria-label="Suruh drone dengan bicara">Suruh</button><button id="ikuti" aria-label="Ikuti orang di tengah kamera" hidden>Ikuti</button><button id="rth" aria-label="Pulang ke titik lepas landas" hidden>RTH</button></div>
     <div class="flight-readouts"><div><span id="height-label">TINGGI SIM.</span><strong id="height">0.0 <small>m</small></strong></div><div class="packets"><span id="packets-label">POSISI SIM.</span><strong id="packets">0.0 / 0.0 <small>m</small></strong></div></div>
     <div class="flight-actions"><button id="arm" class="arm-button"><svg><use href="#i-lock"/></svg><span>Aktifkan kontrol</span></button><button id="takeoff" class="takeoff-button" aria-label="Tahan satu detik untuk mengirim takeoff"><i id="hold-progress"></i><svg><use href="#i-up"/></svg><span>Takeoff <small>TAHAN 1 DETIK</small></span></button><button id="land" class="land-button" aria-label="Land atau Force Land">Land</button></div>
   </footer>
@@ -45,6 +47,29 @@
     <span data-step="1">1. BLE</span><span data-step="2">2. Pair</span><span data-step="3">3. Wi-Fi</span><span data-step="4">4. UDP Siap</span>
   </div>
   <div class="research-note" id="o4-note" hidden>Auto-GDR menampilkan video O4 otomatis dalam &lt;1 detik begitu USB-C tercolok, lalu otomatis naik ke decoder hardware saat IDR asli tiba.</div>
+  <section class="setting-section siaran">
+    <div class="section-title"><h3>Siaran online</h3><span id="siaran-penonton"></span></div>
+    <p id="siaran-status" role="status">Operator atau teman bisa menonton dari jauh lewat browser. Mereka tidak bisa mengendalikan drone.</p>
+    <div id="siaran-kode" class="siaran-kode" hidden><img id="siaran-qr" alt="QR link siaran"><div><span>PIN penonton</span><strong id="siaran-pin"></strong><small id="siaran-tautan"></small></div></div>
+    <button id="siaran-mulai" class="wide-button accent">Mulai siaran</button>
+    <div class="pair-buttons"><button id="siaran-bagikan" class="wide-button" hidden>Bagikan link &amp; PIN</button><button id="siaran-atur" class="wide-button">Atur server</button></div>
+  </section>
+  <section class="setting-section">
+    <div class="section-title"><h3>Kopilot suara</h3><span>TANYA + SURUH</span></div>
+    <p id="kopilot-status" role="status">Menyiapkan suara…</p>
+    <div class="pair-buttons"><button id="kopilot" class="wide-button accent">Kopilot: ON</button><button id="laporan" class="wide-button">Laporan sekarang</button></div>
+    <button id="pasang-suara" class="wide-button accent" hidden>Pasang suara Indonesia</button>
+    <p class="scope">Suruh hanya bergerak pendek dan pelan, dan berhenti saat Anda bilang STOP, menekan Netral, atau menyentuh stik. Tidak ada penghindar halangan.</p>
+  </section>
+  <section class="setting-section" id="gerak-sendiri">
+    <div class="section-title"><h3>RTH &amp; ikuti orang</h3><span id="gerak-h"></span></div>
+    <p>RTH pulang ke sekitar titik lepas landas lalu diam di sana. Rapikan posisinya, lalu tekan Land. Paling jauh 40 m.</p>
+    <p class="gains-label">Sebelum pulang</p>
+    <div class="gains"><button data-naik="0">Tetap<small>tidak naik</small></button><button data-naik="200">2 m<small>naik dulu</small></button><button data-naik="300">3 m<small>naik dulu</small></button><button data-naik="500">5 m<small>naik dulu</small></button></div>
+    <p class="gains-label">Jarak ikuti orang</p>
+    <div class="gains"><button data-jarak="2.5">2,5 m<small>dekat</small></button><button data-jarak="3.5">3,5 m<small>normal</small></button><button data-jarak="5">5 m<small>jauh</small></button></div>
+    <p class="scope">Hanya di mode Wi-Fi dan Simulator. Tekan Netral atau sentuh stik untuk berhenti. Drone tidak menghindari halangan, jadi pakai di tempat lapang.</p>
+  </section>
   <section class="setting-section"><div class="section-title"><h3>Remote DJI RC-N3 (USB-C)</h3><span>O4 FPV + STIK</span></div><p id="rcn3-status">Belum terdeteksi · colok kabel USB-C port atas RC-N3</p><p id="rcn3-sticks" class="scope">Stik RC-N3: menunggu paket 06/05 (gerakkan stik untuk uji)</p>
     <div id="o4-controls" hidden>
       <select id="rcn3-route" aria-label="Jalur manual video O4">

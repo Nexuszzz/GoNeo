@@ -118,3 +118,25 @@ h1{margin:4px 0 0;font-size:20px;line-height:1;font-weight:700;letter-spacing:-.
 #rcn3-route{width:100%;padding:10px 8px;background:var(--surface);color:var(--text);border:1px solid var(--edge);border-radius:8px;font:inherit;font-size:13px}
 #rcn3-cache,#o4-meta{overflow-wrap:anywhere}
 @media(max-width:780px){.capture-hud{top:calc(max(12px,env(safe-area-inset-top)) + 51px)}.capture-hud>*{font-size:9px;padding:3px 5px}}
+/* Siaran online */
+#siaran-badge{background:#a51b34;color:#fff;font-variant-numeric:tabular-nums}#siaran-badge.ulang{background:#8a5a00}
+.siaran-kode{display:flex;gap:16px;align-items:center;margin:12px 0}.siaran-kode[hidden]{display:none}
+.siaran-kode img{width:128px;height:128px;border-radius:8px;image-rendering:pixelated;background:#fff;flex:none}
+.siaran-kode div{display:grid;gap:4px;min-width:0}.siaran-kode span{color:var(--muted);font-size:13px}
+.siaran-kode strong{font-size:28px;font-variant-numeric:tabular-nums;color:var(--green)}.siaran-kode small{font-size:12px;overflow-wrap:anywhere;color:var(--muted)}
+#siaran-status.galat{color:#ff9c8b}
+
+/* Tombol suara: di atas tombol terbang, jauh dari Land dan stik */
+.suara-bar{position:absolute;left:50%;bottom:118px;transform:translateX(-50%);display:flex;gap:8px;pointer-events:auto}
+.suara-bar button{min-width:76px;min-height:42px;padding:0 14px;border-radius:21px;border:1px solid #97aeb977;background:#0a141acc;color:#e2e9eb;font-size:13px;font-weight:600}
+.suara-bar button.active{border-color:#c4f768;color:#c4f768}
+.suara-bar button[hidden]{display:none}
+.o4-mode .suara-bar{bottom:34px}
+.suara-teks{position:absolute;z-index:5;left:50%;top:calc(max(12px,env(safe-area-inset-top)) + 84px);transform:translateX(-50%);max-width:min(420px,46vw);padding:7px 13px;border-radius:12px;background:#08111ddd;border:1px solid #97aeb944;color:#eef6f8;font-size:14px;line-height:1.35;text-align:center;pointer-events:none}
+.suara-teks[hidden]{display:none}
+/* RTH dan ikuti orang */
+.sim-orang{position:absolute;left:50%;top:50%;width:24px;height:24px;margin:-12px;display:grid;place-items:center;will-change:transform}.sim-orang[hidden]{display:none}
+.sim-orang i{width:14px;height:14px;border-radius:50%;background:#f6bd75;box-shadow:0 0 0 5px #f6bd7533}.sim-orang span{position:absolute;top:24px;font-size:9px;color:#f6d2a0;white-space:nowrap}
+.live-field .sim-orang{display:none}
+.gains-label{margin:14px 0 6px;font-size:13px;color:var(--text)}
+.gains [data-naik]{min-width:0}

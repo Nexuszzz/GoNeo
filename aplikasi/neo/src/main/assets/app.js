@@ -19,7 +19,30 @@
       state.videoPackets>0?(state.waitConfig?'VIDEO MASUK · MENUNGGU KONFIGURASI HEVC':'VIDEO MASUK · MENUNGGU KEYFRAME / TAMPILAN'):'MENUNGGU VIDEO KAMERA NEO';
     return {visible:true,live,label};
   }
-  if(typeof module!=='undefined'&&module.exports)module.exports={PressedKeys,cameraPresentation};
+  function siaranPresentation(s){
+    const fase=s&&s.fase||'MATI',tayang=fase==='TAYANG',ulang=fase==='MENYAMBUNG',berjalan=tayang||ulang||fase==='MENYIAPKAN';
+    const detik=Number(s&&s.detik||0),durasi=String(Math.floor(detik/60)).padStart(2,'0')+':'+String(detik%60).padStart(2,'0');
+    return {berjalan,
+      badge:tayang?`SIARAN ${durasi} · ${s.penonton||0} menonton`:ulang?'SIARAN TERPUTUS · MENYAMBUNG':'',
+      tombol:tayang||ulang?'Hentikan siaran':berjalan?'Batalkan':'Mulai siaran',
+      kode:(tayang||ulang)&&!!s.pin,
+      penonton:tayang?`${s.penonton||0} MENONTON`:'',
+      pesan:s&&s.pesan||(s&&s.diatur===false?'Atur server dulu, lalu mulai siaran.':'Operator atau teman bisa menonton dari jauh lewat browser. Mereka tidak bisa mengendalikan drone.')};
+  }
+  function suaraPresentation(s,mode){
+    s=s||{};const hidup=!!s.suruh&&s.suruh!=='MATI',mesin=s.mesin||'MENYIAPKAN';
+    return {suruh:hidup?'Tutup':'Suruh',suruhAktif:hidup,suruhAda:mode!=='o4',
+      tanya:s.tanya==='MENDENGAR'?'Kirim':s.tanya==='BERPIKIR'?'Batal':'Tanya',tanyaAktif:!!s.tanya&&s.tanya!=='DIAM',teks:s.teks||'',
+      kopilot:s.kopilot===false?'Kopilot: OFF':'Kopilot: ON',pasang:s.kopilot!==false&&(mesin==='BELUM_ADA_SUARA'||mesin==='GAGAL'),
+      status:s.kopilot===false?'Kopilot diam.':(mesin==='SIAP'?'Siap. Memberi tahu soal baterai, sinyal, dan angin.':mesin==='MENYIAPKAN'?'Menyiapkan suara…':'HP ini belum punya suara Indonesia offline. Sementara itu pesannya tampil sebagai teks.')
+        +(s.online?' Tanya dan Suruh memakai Gemini saat ada internet.':' Untuk tanya bebas dan Suruh, atur server di bagian Siaran online.')};
+  }
+  function gerakPresentation(g,mode){
+    g=g||{};const bisa=mode!=='o4'&&!!g.udara,jauh=typeof g.jarakH==='number'?`H ${g.jarakH.toFixed(1).replace('.',',')} m`:'';
+    return {ada:bisa,rth:g.rth?'Batal RTH':'RTH',rthAktif:!!g.rth,ikuti:g.ikuti?'Berhenti ikuti':'Ikuti',ikutiAktif:!!g.ikuti,teks:bisa&&g.teks||'',jauh:bisa?jauh:'',
+      naik:g.naik||0,jarak:g.jarakIkuti||3.5,orang:mode==='demo'&&Array.isArray(g.orang)?g.orang:null,arah:mode==='demo'?Number(g.arah||0):0};
+  }
+  if(typeof module!=='undefined'&&module.exports)module.exports={PressedKeys,cameraPresentation,siaranPresentation,suaraPresentation,gerakPresentation};
   if(!root.document)return;
   const $=id=>document.getElementById(id),keys=new PressedKeys(),yawPointers=new Map();
   let state={mode:'demo',step:0,enabled:false,linked:false,openLoop:true,forceLanding:false,gamepad:'',simFlying:false,gain:.25,x:0,y:0,height:0,tx:0,rx:0,age:-1,axes:[0,0,0,0],logs:[]};
@@ -92,6 +115,12 @@
     lastNative=performance.now();if(!next.enabled||next.mode!==state.mode||(!next.linked&&next.mode==='neo')){keys.clear();yawPointers.clear();paintKeys();cancelHold();}
     state=next;render();
   };
+  $('siaran-mulai').onclick=()=>{clearControls();post(siaranPresentation(state.siaran).berjalan?'siaranStop':'siaranMulai');};
+  $('siaran-atur').onclick=()=>{clearControls();post('siaranAtur');};
+  $('siaran-bagikan').onclick=()=>{clearControls();post('siaranBagikan');};
+  for(const [id,aksi] of [['suruh','suruh'],['tanya','tanya'],['kopilot','kopilot'],['laporan','laporan'],['pasang-suara','pasangSuara'],['rth','rth'],['ikuti','ikuti']])$(id).onclick=()=>{clearControls();post(aksi);};
+  document.querySelectorAll('[data-naik]').forEach(b=>b.onclick=()=>post('rthNaik',{value:Number(b.dataset.naik)}));
+  document.querySelectorAll('[data-jarak]').forEach(b=>b.onclick=()=>post('ikutiJarak',{value:Number(b.dataset.jarak)}));
   let lastNotice=0;
   for(const action of ['photo','record','sound','boxes','voice','profile','gallery'])
     $(action).onclick=()=>post(action);
@@ -129,8 +158,36 @@
     $('gallery').disabled=!state.hasMedia||!!busy||!!state.enabled||!!state.motors;
     $('recovery-status').textContent='Pemulihan otomatis video · '+(state.recoveries||0)+' kali';
   }
+  function renderSiaran(){
+    const s=state.siaran||{},v=siaranPresentation(s);
+    $('siaran-badge').hidden=!v.badge;$('siaran-badge').textContent=v.badge;$('siaran-badge').classList.toggle('ulang',s.fase==='MENYAMBUNG');
+    if(!panel)return;
+    $('siaran-status').textContent=v.pesan;$('siaran-status').classList.toggle('galat',s.fase==='GAGAL');
+    $('siaran-penonton').textContent=v.penonton;
+    $('siaran-mulai').textContent=v.tombol;$('siaran-mulai').classList.toggle('accent',!v.berjalan);
+    $('siaran-atur').disabled=v.berjalan;$('siaran-bagikan').hidden=!v.kode;$('siaran-kode').hidden=!v.kode;
+    if(v.kode){$('siaran-pin').textContent=s.pin.slice(0,3)+' '+s.pin.slice(3);$('siaran-tautan').textContent=s.tautan;if($('siaran-qr').getAttribute('src')!==s.qr)$('siaran-qr').src=s.qr;}
+  }
+  function renderSuara(){
+    const v=suaraPresentation(state.suara,state.mode);
+    $('suruh').hidden=!v.suruhAda;$('suruh').textContent=v.suruh;$('suruh').classList.toggle('active',v.suruhAktif);
+    $('tanya').textContent=v.tanya;$('tanya').classList.toggle('active',v.tanyaAktif);
+    const g=gerakPresentation(state.gerak,state.mode),teks=v.teks||g.teks;
+    $('suara-teks').hidden=!teks;$('suara-teks').textContent=teks;
+    $('rth').hidden=$('ikuti').hidden=!g.ada;$('rth').textContent=g.rth;$('rth').classList.toggle('active',g.rthAktif);
+    $('ikuti').textContent=g.ikuti;$('ikuti').classList.toggle('active',g.ikutiAktif);
+    $('sim-orang').hidden=!g.orang;if(g.orang)$('sim-orang').style.transform=`translate(${g.orang[0]*8}px,${-g.orang[1]*8}px)`;
+    $('sim-drone').querySelector('svg').style.transform=`rotate(${g.arah}deg)`;
+    if(!panel)return;
+    $('gerak-h').textContent=g.jauh;
+    document.querySelectorAll('[data-naik]').forEach(b=>b.classList.toggle('selected',Number(b.dataset.naik)===g.naik));
+    document.querySelectorAll('[data-jarak]').forEach(b=>b.classList.toggle('selected',Math.abs(Number(b.dataset.jarak)-g.jarak)<.01));
+    $('kopilot-status').textContent=v.status;$('kopilot').textContent=v.kopilot;$('kopilot').classList.toggle('accent',state.suara&&state.suara.kopilot!==false);$('pasang-suara').hidden=!v.pasang;
+  }
   function render(){
     renderMedia();
+    renderSiaran();
+    renderSuara();
     $('ai-toggle').textContent=state.aiEnabled?'AI ON':'AI OFF';
     $('ai-toggle').classList.toggle('active',!!state.aiEnabled);
     $('ai-toggle').disabled=state.mode==='demo';

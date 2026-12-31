@@ -20,18 +20,25 @@ public final class VgpsPilot implements ControlSession.Autopilot {
     /** @param yawDeg heading to hold at this target in the VPS frame, or NaN = face the target while travelling. */
     public record Target(double north, double east, double yawDeg, int heightCm, boolean stop, boolean photo, String label) { }
     public enum Phase { CLIMB, TURN, GO, HOLD, DONE, ABORTED }
+    /** Why it ended: at the target, stopped by the pilot, or given up. */
+    public enum Reason { ARRIVED, CANCELLED, POSITION, RANGE, CLIMB, TURN, AWAY, STUCK }
     public static final int MAX_RC = 40, YAW_MAX = 50, THROTTLE_MAX = 40;
     public static final double KP = 28, KD = 30, KYAW = 1.2, KZ = .5, STOP_RADIUS = .30, PASS_RADIUS = .60, STOP_SPEED = .25;
     public static final long VPS_STALE_MS = 800, VPS_LOST_MS = 2500, HOLD_MS = 1500, STALL_MS = 15000, CLIMB_MS = 20000, TURN_MS = 15000;
     /** Slowest expected ground speed (m/s) for the travel budget; the stall check catches a drone that stops making progress. */
     public static final double MIN_SPEED = .15;
     public static final double GEOFENCE_M = 60, AWAY_M = 2.0;
+    /** Sticks build up at this rate (RC per second) and may let go or brake faster, so the start of a leg is not a jerk. */
+    static final double RISE_PER_S = 80, BRAKE_PER_S = 300;
+    /** Pushing for this long without the position moving means a frozen position: stop before the drone is far away. */
+    static final long FROZEN_MS = 3000; static final double FROZEN_M = .15;
 
     private final Vps.Source source; private final List<Target> targets; private final boolean landAtEnd, rth;
     private final double homeN, homeE; private final int maxRc;
     private Phase phase; private int index; private long phaseAt, lostSince = -1, goStart = -1, progressAt; private double minDist, startDist, progressDist, prevN = Double.NaN, prevE; private long prevAt;
     private int climbCm; private String status = "", outcome; private boolean landRequested, finished;
     private final ArrayDeque<String> photos = new ArrayDeque<>(); private double frozenYaw = Double.NaN;
+    private double sentPitch, sentRoll, pushN, pushE; private long sentAt = -1, pushAt = -1; private String arrival; private Reason reason;
 
     private VgpsPilot(Vps.Source source, List<Target> targets, double homeN, double homeE, int climbCm, boolean landAtEnd, boolean rth, int maxRc) {
         this.source = source; this.targets = new ArrayList<>(targets); this.homeN = homeN; this.homeE = homeE; this.climbCm = climbCm;
@@ -41,6 +48,8 @@ public final class VgpsPilot implements ControlSession.Autopilot {
     public static VgpsPilot rth(Vps.Source source, double homeN, double homeE, int minHeightCm, boolean land, int maxRc) {
         return new VgpsPilot(source, List.of(new Target(homeN, homeE, Double.NaN, -1, true, false, "H")), homeN, homeE, minHeightCm, land, true, maxRc);
     }
+    /** Replaces the message at the end of an RTH that stops in a hover, e.g. how exact the place is. */
+    VgpsPilot arrival(String text) { arrival = text; return this; }
     public static VgpsPilot mission(Vps.Source source, List<Target> route, double homeN, double homeE, boolean land, int maxRc) {
         if (route.isEmpty()) throw new IllegalArgumentException("Rute kosong");
         return new VgpsPilot(source, route, homeN, homeE, 0, land, false, maxRc);
@@ -48,6 +57,8 @@ public final class VgpsPilot implements ControlSession.Autopilot {
 
     public synchronized Phase phase() { return phase; }
     public synchronized boolean finished() { return finished; }
+    /** Null while it is still flying. */
+    public synchronized Reason reason() { return reason; }
     public synchronized String status() { return status; }
     public synchronized int index() { return index; }
     public synchronized int size() { return targets.size(); }
@@ -56,32 +67,38 @@ public final class VgpsPilot implements ControlSession.Autopilot {
     public synchronized String takeOutcome() { String o = outcome; outcome = null; return o; }
     public synchronized boolean takeLand() { boolean l = landRequested; landRequested = false; return l; }
     public synchronized String takePhoto() { return photos.pollFirst(); }
-    @Override public synchronized void cancelled(String reason) { if (!finished) end(Phase.ABORTED, reason == null ? (rth ? "RTH dihentikan." : "Misi VGPS dihentikan.") : reason, false); }
+    @Override public synchronized void cancelled(String reason) { if (!finished) end(Phase.ABORTED, reason == null ? (rth ? "RTH dihentikan." : "Misi VGPS dihentikan.") : reason, Reason.CANCELLED); }
 
     @Override public synchronized Rc command(long now) {
+        Rc rc = steer(now);
+        // Every other branch commands no tilt; a new leg then starts from zero again.
+        if (rc.pitch() == 0 && rc.roll() == 0) { sentPitch = sentRoll = 0; pushAt = -1; }
+        sentAt = now; return rc;
+    }
+    private Rc steer(long now) {
         if (finished) return Rc.ZERO;
         Vps v = source.vps();
         boolean fresh = v != null && v.valid() && now - v.atMs() <= VPS_STALE_MS;
         if (!fresh) {
             if (lostSince < 0) lostSince = now;
             status = "VPS hilang · drone ditahan diam";
-            if (now - lostSince > VPS_LOST_MS) end(Phase.ABORTED, "VPS hilang lebih dari " + VPS_LOST_MS / 1000.0 + " detik: permukaan tidak terbaca. Autopilot berhenti, drone hover. Kendalikan manual.", false);
+            if (now - lostSince > VPS_LOST_MS) end(Phase.ABORTED, "VPS hilang lebih dari " + VPS_LOST_MS / 1000.0 + " detik: permukaan tidak terbaca. Autopilot berhenti, drone hover. Kendalikan manual.", Reason.POSITION);
             return Rc.ZERO;
         }
         lostSince = -1;
         if (!Double.isNaN(prevN) && v.atMs() != prevAt) {
             double dt = Math.max(.02, (v.atMs() - prevAt) / 1000.0), jump = Math.hypot(v.north() - prevN, v.east() - prevE);
-            if (jump > Math.hypot(v.vNorth(), v.vEast()) * dt * 2 + 1.0) { end(Phase.ABORTED, String.format(Locale.US, "Posisi VPS melompat %.1f m: data tidak bisa dipercaya. Autopilot berhenti, drone hover.", jump), false); return Rc.ZERO; }
+            if (jump > Math.hypot(v.vNorth(), v.vEast()) * dt * 2 + 1.0) { end(Phase.ABORTED, String.format(Locale.US, "Posisi VPS melompat %.1f m: data tidak bisa dipercaya. Autopilot berhenti, drone hover.", jump), Reason.POSITION); return Rc.ZERO; }
         }
         prevN = v.north(); prevE = v.east(); prevAt = v.atMs();
-        if (v.distanceTo(homeN, homeE) > GEOFENCE_M) { end(Phase.ABORTED, "Drone lebih dari " + (int) GEOFENCE_M + " m dari H. Autopilot berhenti.", false); return Rc.ZERO; }
+        if (v.distanceTo(homeN, homeE) > GEOFENCE_M) { end(Phase.ABORTED, "Drone lebih dari " + (int) GEOFENCE_M + " m dari H. Autopilot berhenti.", Reason.RANGE); return Rc.ZERO; }
         if (phase == null) start(v, now);
 
         if (phase == Phase.CLIMB) {
             int throttle = throttle(climbCm, v.heightCm());
             status = String.format(Locale.US, "%s · naik ke %.1f m", rth ? "RTH" : "Misi VGPS", climbCm / 100.0);
             if (Math.abs(climbCm - v.heightCm()) <= 15) next(Phase.TURN, now);
-            else if (now - phaseAt > CLIMB_MS) { end(Phase.ABORTED, String.format(Locale.US, "Tidak bisa naik ke %.1f m (tinggi %.1f m). Autopilot berhenti, drone hover.", climbCm / 100.0, v.heightCm() / 100.0), false); return Rc.ZERO; }
+            else if (now - phaseAt > CLIMB_MS) { end(Phase.ABORTED, String.format(Locale.US, "Tidak bisa naik ke %.1f m (tinggi %.1f m). Autopilot berhenti, drone hover.", climbCm / 100.0, v.heightCm() / 100.0), Reason.CLIMB); return Rc.ZERO; }
             return new Rc(0, 0, throttle, 0);
         }
         Target t = targets.get(index);
@@ -98,17 +115,17 @@ public final class VgpsPilot implements ControlSession.Autopilot {
         if (phase == Phase.TURN) {
             status = String.format(Locale.US, "%s · menghadap tujuan (%.0f°)", label(), yawErr);
             if (Math.abs(yawErr) < 12) next(Phase.GO, now);
-            else if (now - phaseAt > TURN_MS) { end(Phase.ABORTED, "Drone tidak berputar menghadap tujuan. Autopilot berhenti, drone hover.", false); return Rc.ZERO; }
+            else if (now - phaseAt > TURN_MS) { end(Phase.ABORTED, "Drone tidak berputar menghadap tujuan. Autopilot berhenti, drone hover.", Reason.TURN); return Rc.ZERO; }
             return new Rc(0, 0, throttle, yaw);
         }
         // GO
         minDist = Math.min(minDist, dist);
-        if (dist > minDist + AWAY_M) { end(Phase.ABORTED, String.format(Locale.US, "Drone menjauh dari tujuan (%.1f m): angin terlalu kuat atau arah VPS tidak cocok. Autopilot berhenti, drone hover.", dist), false); return Rc.ZERO; }
+        if (dist > minDist + AWAY_M) { end(Phase.ABORTED, String.format(Locale.US, "Drone menjauh dari tujuan (%.1f m): angin terlalu kuat atau arah VPS tidak cocok. Autopilot berhenti, drone hover.", dist), Reason.AWAY); return Rc.ZERO; }
         if (goStart < 0) { goStart = now; startDist = dist; progressAt = now; progressDist = dist; }
         if (dist < progressDist - .2) { progressDist = dist; progressAt = now; }
         double speed = Math.hypot(v.vNorth(), v.vEast());
         boolean late = now - goStart > 20000 + (long) (startDist / MIN_SPEED * 1000), stalled = now - progressAt > STALL_MS && dist >= STOP_RADIUS;
-        if (late || stalled) { end(Phase.ABORTED, String.format(Locale.US, "Tujuan %s tidak tercapai tepat waktu (sisa %.1f m, %.2f m/s; angin atau VPS). Autopilot berhenti, drone hover.", t.label(), dist, speed), false); return Rc.ZERO; }
+        if (late || stalled) { end(Phase.ABORTED, String.format(Locale.US, "Tujuan %s tidak tercapai tepat waktu (sisa %.1f m, %.2f m/s; angin atau VPS). Autopilot berhenti, drone hover.", t.label(), dist, speed), Reason.STUCK); return Rc.ZERO; }
         boolean arrived = t.stop() ? dist < STOP_RADIUS && speed < STOP_SPEED : dist < PASS_RADIUS;
         if (arrived && (holdHeight <= 0 || Math.abs(holdHeight - v.heightCm()) <= 20)) {
             if (t.photo()) { photos.addLast(t.label()); next(Phase.HOLD, now); return new Rc(0, 0, throttle, 0); }
@@ -122,7 +139,17 @@ public final class VgpsPilot implements ControlSession.Autopilot {
         double turnScale = Math.max(0, 1 - Math.abs(yawErr) / 35);
         if (holdHeight > 0 && Math.abs(holdHeight - v.heightCm()) > 60) turnScale = 0; // large height change first
         status = String.format(Locale.US, "%s · %.1f m ke %s", label(), dist, t.label());
-        return new Rc((int) Math.round(roll * turnScale), (int) Math.round(pitch * turnScale), throttle, yaw);
+        double dt = sentAt < 0 ? .05 : Math.max(0, Math.min(.2, (now - sentAt) / 1000.0));
+        sentPitch = ease(sentPitch, pitch * turnScale, vF, dt); sentRoll = ease(sentRoll, roll * turnScale, vR, dt);
+        if (Math.hypot(sentPitch, sentRoll) < 10) pushAt = -1;
+        else if (pushAt < 0 || Math.hypot(v.north() - pushN, v.east() - pushE) > FROZEN_M) { pushAt = now; pushN = v.north(); pushE = v.east(); }
+        else if (now - pushAt > FROZEN_MS) { end(Phase.ABORTED, String.format(Locale.US, "Tujuan %s tidak tercapai: posisi diam %.0f detik padahal drone didorong (angin kuat atau VPS beku). Autopilot berhenti, drone hover.", t.label(), FROZEN_MS / 1000.0), Reason.STUCK); return Rc.ZERO; }
+        return new Rc((int) Math.round(sentRoll), (int) Math.round(sentPitch), throttle, yaw);
+    }
+    private static double ease(double sent, double wanted, double speed, double dt) {
+        boolean slower = Math.abs(wanted) < Math.abs(sent) && wanted * sent >= 0, braking = wanted * speed < 0 && Math.abs(speed) > .1;
+        double step = (slower || braking ? BRAKE_PER_S : RISE_PER_S) * dt;
+        return sent + Math.max(-step, Math.min(step, wanted - sent));
     }
     private String label() { return rth ? "RTH" : String.format(Locale.US, "Misi VGPS %d/%d", index + 1, targets.size()); }
     private void start(Vps v, long now) {
@@ -147,13 +174,14 @@ public final class VgpsPilot implements ControlSession.Autopilot {
     private void advance(long now) {
         index++; frozenYaw = Double.NaN;
         if (index >= targets.size()) {
-            if (landAtEnd) { landRequested = true; end(Phase.DONE, rth ? "RTH tiba di H. Mendarat." : "Misi VGPS selesai. Mendarat.", false); }
-            else end(Phase.DONE, rth ? "RTH tiba di H. Drone hover." : "Misi VGPS selesai. Drone hover.", false);
+            if (landAtEnd && source.errorM() > VgpsSession.LAND_ERROR_M) end(Phase.DONE, String.format(Locale.US, "Sampai, tetapi posisi sudah kurang pasti (±%.0f m). Drone hover: rapikan posisi, lalu Land.", source.errorM()), Reason.ARRIVED);
+            else if (landAtEnd) { landRequested = true; end(Phase.DONE, rth ? "RTH tiba di H. Mendarat." : "Misi VGPS selesai. Mendarat.", Reason.ARRIVED); }
+            else end(Phase.DONE, arrival != null ? arrival : rth ? "RTH tiba di H. Drone hover." : "Misi VGPS selesai. Drone hover.", Reason.ARRIVED);
             return;
         }
         goStart = -1; minDist = Double.MAX_VALUE; next(Phase.TURN, now);
     }
     private void next(Phase p, long now) { phase = p; phaseAt = now; }
-    private void end(Phase p, String why, boolean ignored) { phase = p; finished = true; status = why; outcome = why; }
+    private void end(Phase p, String why, Reason because) { phase = p; finished = true; status = why; outcome = why; reason = because; }
     private static double clamp(double v, double max) { return Math.max(-max, Math.min(max, v)); }
 }

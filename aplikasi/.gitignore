@@ -28,4 +28,4 @@ Thumbs.db
 *.hprof
 
 # APK arm64 yang dibagikan bersama kode proyek
-!/dist/SKOM-DRONE-2.0.1-arm64-debug.apk
+!/dist/SKOM-SIARAN-2.6.0-arm64-debug.apk

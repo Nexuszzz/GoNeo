@@ -16,6 +16,8 @@ public final class SimTransport implements Transport, Vps.Source {
     /** Half size of the flight area in metres; 2.2 = training room. The follow-me practice uses a larger field. */
     public synchronized void bounds(double meters) { bounds = Math.max(1, meters); }
     public synchronized double bounds() { return bounds; }
+    /** The training room has a 2.2 m ceiling; the open field leaves room for "RTH naik dulu ke 5 m". */
+    public synchronized double ceiling() { return bounds > 5 ? 10 : 2.2; }
     public synchronized void connect(Listener value) { listener = value; connected = true; }
     public synchronized void send(String command) {
         if (!connected) return;
@@ -34,7 +36,7 @@ public final class SimTransport implements Transport, Vps.Source {
             if (descending) { height = Math.max(0, height - dt * .65); if (height == 0) { motors = false; descending = false; } }
             else {
                 if (ascending) { height = Math.min(.75, height + dt * .65); if (height >= .75) ascending = false; }
-                else height = Math.max(.2, Math.min(2.2, height + rc.throttle() / 100.0 * dt));
+                else height = Math.max(.2, Math.min(ceiling(), height + rc.throttle() / 100.0 * dt));
                 heading += rc.yaw() / 100.0 * dt * 90;
                 double a = Math.toRadians(heading);
                 x = Math.max(-bounds, Math.min(bounds, x + (rc.roll() * Math.cos(a) + rc.pitch() * Math.sin(a)) / 100.0 * dt * 1.5));

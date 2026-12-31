@@ -4,11 +4,12 @@ android {
     namespace 'id.skom.drone'
     compileSdk 35
     defaultConfig {
-        applicationId 'id.skom.drone'
+        // ID berbeda dari SKOM DRONE asli supaya keduanya bisa terpasang berdampingan.
+        applicationId 'id.skom.drone.siaran'
         minSdk 26
         targetSdk 35
-        versionCode 201
-        versionName '2.0.1'
+        versionCode 217
+        versionName '2.6.0-siaran'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

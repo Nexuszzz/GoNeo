@@ -22,7 +22,10 @@ public final class FpvLog {
         public Mvo(double vx, double vy, double vz, double x, double y, double z) { this(vx, vy, vz, x, y, z, true); }
     }
     /** @param yawDeg heading, degrees, clockwise positive, -180..180. */
-    public record Imu(double q0, double q1, double q2, double q3, double yawDeg) { }
+    public record Imu(double q0, double q1, double q2, double q3, double yawDeg) {
+        /** Angle between the drone's vertical axis and the real vertical; heading does not matter. */
+        public double tiltDeg() { return Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, 1 - 2 * (q1 * q1 + q2 * q2))))); }
+    }
     public record Records(Mvo mvo, Imu imu) { }
     private FpvLog() { }
     /** @param payload packet payload (bytes 9..length-2 of the packet). @return last MVO record found, or null. */

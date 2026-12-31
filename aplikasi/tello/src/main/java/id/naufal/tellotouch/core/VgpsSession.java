@@ -14,17 +14,20 @@ import java.util.Locale;
  */
 public final class VgpsSession {
     public static final long AUTO_HOME_MS = 20000;
+    /** An added-up position (SDK mode) gets less exact with every metre, so RTH stays closer. */
+    public static final double ESTIMATED_RANGE_M = 40, LAND_ERROR_M = 1.5;
     private double homeN, homeE; private boolean hasHome, airborne; private long airborneAt;
-    private Vgps sync; private VgpsPilot pilot; private Vgps.LatLon lastDrone; private long lastDroneAt;
+    private Vgps sync; private VgpsPilot pilot; private Vps.Source pilotSource; private boolean noHomeTold; private Vgps.LatLon lastDrone; private long lastDroneAt;
 
     public static boolean fresh(Vps v, long now) { return v != null && v.valid() && now - v.atMs() <= VgpsPilot.VPS_STALE_MS; }
 
     /** Call every UI tick. @return a message when H was set automatically, else null. */
     public synchronized String tick(Vps v, boolean flightIntent, long now) {
         if (!flightIntent) { airborne = false; return null; }
-        if (!airborne) { airborne = true; airborneAt = now; hasHome = false; sync = null; }
+        if (!airborne) { airborne = true; airborneAt = now; hasHome = false; sync = null; noHomeTold = false; }
         String message = null;
         if (!hasHome && fresh(v, now) && now - airborneAt <= AUTO_HOME_MS) { home(v); message = "H tersimpan di posisi take off (VPS). RTH siap."; }
+        if (!hasHome && !noHomeTold && now - airborneAt > AUTO_HOME_MS) { noHomeTold = true; message = "H belum tersimpan: posisi tidak terbaca saat take off. Terbang di atas H, lalu Menu → Set H di sini."; }
         if (sync != null && fresh(v, now)) { lastDrone = sync.toLatLon(v.north(), v.east()); lastDroneAt = now; }
         return message;
     }
@@ -59,9 +62,13 @@ public final class VgpsSession {
         if (!hasHome) throw new IllegalStateException("H belum tersimpan. Tunggu VPS valid setelah take off, atau tekan Set H.");
         Vps v = source.vps();
         if (!fresh(v, now)) throw new IllegalStateException("VPS tidak valid: drone tidak bisa menghitung posisinya. RTH tidak dimulai; kendalikan manual.");
-        double d = v.distanceTo(homeN, homeE);
-        if (d > VgpsPilot.GEOFENCE_M) throw new IllegalStateException(String.format(Locale.US, "Drone %.0f m dari H, di luar batas %d m. Kendalikan manual.", d, (int) VgpsPilot.GEOFENCE_M));
-        pilot = VgpsPilot.rth(source, homeN, homeE, minHeightCm, land, maxRc);
+        double d = v.distanceTo(homeN, homeE), limit = source.estimated() ? ESTIMATED_RANGE_M : VgpsPilot.GEOFENCE_M;
+        if (d > limit) throw new IllegalStateException(String.format(Locale.US, "Drone %.0f m dari H, di luar batas %d m. Kendalikan manual.", d, (int) limit));
+        String problem = source.problem(); if (problem != null) throw new IllegalStateException(problem);
+        // Landing by itself needs a position that is good to about a metre; otherwise come close, hover, and let the pilot land.
+        double error = source.errorM(); boolean exact = !source.estimated() && error <= LAND_ERROR_M;
+        begin(source, VgpsPilot.rth(source, homeN, homeE, minHeightCm, land && exact, maxRc));
+        if (!exact) pilot.arrival(String.format(Locale.US, "RTH sampai di sekitar H (perkiraan ±%.0f m). Drone hover: rapikan posisi, lalu Land.", Math.max(1, error)));
         return pilot;
     }
 
@@ -73,6 +80,8 @@ public final class VgpsSession {
         if (plan == null) throw new IllegalStateException("Belum ada rencana. Buka Misi → Rencana, pilih pola, tekan Terapkan, lalu kembali.");
         Vps v = source.vps();
         if (!fresh(v, now)) throw new IllegalStateException("VPS tidak valid: misi VGPS tidak dimulai.");
+        String problem = source.estimated() ? "Misi VGPS butuh posisi VPS: pilih mode Tello asli — protokol FPV. Mode SDK hanya punya RTH perkiraan." : source.problem();
+        if (problem != null) throw new IllegalStateException(problem);
         if (!hasHome) home(v);
         List<VgpsPilot.Target> route;
         double fenceN, fenceE;
@@ -89,11 +98,25 @@ public final class VgpsSession {
         }
         for (VgpsPilot.Target t : route) if (Math.hypot(t.north() - fenceN, t.east() - fenceE) > VgpsPilot.GEOFENCE_M - 5)
             throw new IllegalStateException("Rute lebih dari " + (int) (VgpsPilot.GEOFENCE_M - 5) + " m dari titik awal. Perkecil rencana.");
-        pilot = VgpsPilot.mission(source, route, fenceN, fenceE, land, maxRc);
-        return pilot;
+        return begin(source, VgpsPilot.mission(source, route, fenceN, fenceE, land, maxRc));
     }
-    public synchronized void clearPilot() { pilot = null; }
+    /** Terbang ke satu titik yang ditandai di penerbangan ini, lalu hover di sana. */
+    public synchronized VgpsPilot startGoTo(Vps.Source source, double north, double east, String name, int maxRc, long now) {
+        Vps v = source.vps(); if (!hasHome || !fresh(v, now)) throw new IllegalStateException("Posisi drone tidak terbaca.");
+        String problem = source.problem(); if (problem != null) throw new IllegalStateException(problem);
+        double limit = source.estimated() ? ESTIMATED_RANGE_M : VgpsPilot.GEOFENCE_M; if (Math.hypot(north - homeN, east - homeE) > limit) throw new IllegalStateException("Tempat itu di luar batas jarak.");
+        return begin(source, VgpsPilot.mission(source, List.of(new VgpsPilot.Target(north, east, Double.NaN, -1, true, false, name)), homeN, homeE, false, maxRc).arrival("Sampai di " + name + ". Drone hover."));
+    }
+    private VgpsPilot begin(Vps.Source source, VgpsPilot value) { if (pilotSource != null) pilotSource.hold(false); pilot = value; pilotSource = source; source.hold(true); return value; }
+    public synchronized void clearPilot() { pilot = null; if (pilotSource != null) pilotSource.hold(false); pilotSource = null; }
 
+    /** @param error position error (m) of an added-up position, or NaN when the drone measures it. */
+    public synchronized String status(Vps v, long now, double error) {
+        if (Double.isNaN(error)) return status(v, now);
+        if (!fresh(v, now)) return "Posisi perkiraan (mode SDK): mulai dihitung saat take off.";
+        return String.format(Locale.US, "Posisi perkiraan (mode SDK, ±%.0f m)\n", Math.max(1, error)) + (hasHome ? String.format(Locale.US, "H: %.1f m dari drone", v.distanceTo(homeN, homeE)) : "H: belum")
+                + "\nRTH pulang ke sekitar H lalu hover.";
+    }
     public synchronized String status(Vps v, long now) {
         StringBuilder s = new StringBuilder();
         if (v == null) s.append("VPS: belum ada data");

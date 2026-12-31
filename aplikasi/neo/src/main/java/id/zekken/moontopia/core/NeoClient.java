@@ -77,6 +77,7 @@ public final class NeoClient {
     private static final long GROUND_VIDEO_REOPEN_WAIT_MS = 5_000;
     private static final long WIFI_AUTO_GDR_DELAY_MS = 1_500;
     private static final long WIFI_AUTO_GDR_STALE_MS = 1_000;
+    private static final long WIFI_GDR_RETRY_MS = 3_000;
     private static final int MAX_AUTO_VIDEO_REOPENS = 3;
 
     private volatile String phase = "Belum tersambung";
@@ -103,6 +104,7 @@ public final class NeoClient {
     private int dumlSequence, counter, statusCounter, camKeepAliveStep, flightSequence = -1, takeoffAttemptsRemaining = 0, cameraStartAttempts = 0;
     private volatile int autoVideoReopens = 0;
     private volatile boolean wifiGdrTriggered, wifiGdrFailed;
+    private long wifiGdrFailedAt;
     private boolean uplinkAcked, cameraStarted, firstVideoLogged, firstBatteryLogged, keyframeRequestLogged, reopenRequestedThisSession;
     private String command = "";
 
@@ -196,6 +198,7 @@ public final class NeoClient {
     public void wifiBootstrapFailed(String reason) {
         worker.execute(() -> {
             wifiGdrFailed = true;
+            wifiGdrFailedAt = now();
             HevcStream h = hevc;
             if (h != null && h.bootstrapEnabled()) {
                 h.setBootstrapEnabled(false);
@@ -876,6 +879,10 @@ public final class NeoClient {
                         byte[] camCmd = step == 0 ? NeoWire.cameraPollD8(next()) : step == 1 ? NeoWire.cameraPollE8(next()) : NeoWire.cameraFeedEb(next());
                         framedBestEffort(wlm.tunnel(camCmd));
                         lastCamKeepAlive = t;
+                    }
+                    // Di udara sesi UDP tidak boleh dibuka ulang, jadi tanpa ini gambar mati sampai Neo kebetulan mengirim IDR.
+                    if (wifiGdrFailed && !safeForGroundVideoReopen() && t - wifiGdrFailedAt >= WIFI_GDR_RETRY_MS) {
+                        wifiGdrFailed = wifiGdrTriggered = false;
                     }
                     // Stage 0 — Wi-Fi Auto-GDR (ZERO disconnect): bila P-frame aktif mengalir >1,5 dtk tanpa IDR
                     // dan VPS/SPS/PPS sudah tersedia (live atau cache/lintas O4), langsung nyalakan GDR software;

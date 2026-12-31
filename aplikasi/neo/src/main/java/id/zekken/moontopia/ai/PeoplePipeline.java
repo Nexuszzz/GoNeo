@@ -39,6 +39,10 @@ public final class PeoplePipeline implements AutoCloseable {
     private final Runnable releaseInactive=()->{if(!active)releaseModel();};
     public PeoplePipeline(Context context,Listener listener){this.context=context.getApplicationContext();this.listener=listener;}
     public boolean enabled(){return enabled;}
+    private boolean fast;
+    /** Main thread. Follow-me: about five looks per second instead of two; video smoothness and heat still go first. */
+    public void fast(boolean value){if(fast==value)return;fast=value;gate.fast(value);}
+    private long floorMs(){long floor=preview.intervalFloorMs();return fast?floor*2/5:floor;}
     /** Main thread. A negative/nonfinite FPS means the measurement window is not ready. */
     public void previewLoad(double actualPresentedFps,int decoderQueueDepth){
         boolean allowed=preview.allowed();int before=preview.level();
@@ -68,7 +72,7 @@ public final class PeoplePipeline implements AutoCloseable {
     public void frame(Surface surface,int width,int height,long frameAt){
         if(closed||!enabled||!active||surface==null||width<1||height<1)return;
         if(!preview.allowed()){previewSkipped++;state("AI dijeda · prioritaskan kelancaran video");return;}
-        long now=SystemClock.elapsedRealtime();PersonFrameGate.Ticket ticket=gate.acquire(frameAt,now,preview.intervalFloorMs());if(ticket==null)return;
+        long now=SystemClock.elapsedRealtime();PersonFrameGate.Ticket ticket=gate.acquire(frameAt,now,floorMs());if(ticket==null)return;
         if(hot()){gate.complete(ticket,now,-1);listener.result(null);state("AI dijeda · suhu HP tinggi");return;}
         if(copies==null)copies=new SurfaceReadback();SurfaceReadback owner=copies;
         float scale=Math.min(1,320f/Math.max(width,height));
@@ -83,7 +87,7 @@ public final class PeoplePipeline implements AutoCloseable {
     public boolean sharedFrame(Bitmap image,long at,java.util.function.Consumer<PeopleResult> consumed){
         if(closed||!enabled||!active||!preview.allowed())return false;
         if(hot()){listener.result(null);state("AI dijeda · suhu HP tinggi");return false;}
-        PersonFrameGate.Ticket ticket=gate.acquire(at,SystemClock.elapsedRealtime(),preview.intervalFloorMs());
+        PersonFrameGate.Ticket ticket=gate.acquire(at,SystemClock.elapsedRealtime(),floorMs());
         if(ticket==null)return false;
         infer(image,consumed,ticket,0);
         return true;
@@ -92,7 +96,7 @@ public final class PeoplePipeline implements AutoCloseable {
     public boolean sharedFrameAsync(Bitmap source,long at){
         if(closed||!enabled||!active||!preview.allowed()||source==null||source.isRecycled())return false;
         if(hot()){listener.result(null);state("AI dijeda · suhu HP tinggi");return false;}
-        PersonFrameGate.Ticket ticket=gate.acquire(at,SystemClock.elapsedRealtime(),preview.intervalFloorMs());
+        PersonFrameGate.Ticket ticket=gate.acquire(at,SystemClock.elapsedRealtime(),floorMs());
         if(ticket==null)return false;
         int w=source.getWidth(),h=source.getHeight();
         float scale=Math.min(1f,320f/Math.max(1,Math.max(w,h)));
@@ -132,8 +136,8 @@ public final class PeoplePipeline implements AutoCloseable {
             try{
                 if(detector==null){main.post(()->{if(!closed&&enabled&&active&&gate.current(ticket))state("AI Orang: memuat model lokal...");});long began=SystemClock.elapsedRealtime();detector=new PersonDetector(context);modelAllocated=true;load=SystemClock.elapsedRealtime()-began;}
                 long began=SystemClock.elapsedRealtime();
-                java.util.List<id.zekken.moontopia.core.PersonBox> boxes=detector.detect(image);elapsed=SystemClock.elapsedRealtime()-began;
-                result=new PeopleResult(boxes,ticket.frameAt,copyMs,elapsed);
+                java.util.List<id.zekken.moontopia.core.PersonBox> boxes=detector.detectWithLook(image);elapsed=SystemClock.elapsedRealtime()-began;
+                result=PeopleResult.of(boxes,PersonDetector.THRESHOLD,ticket.frameAt,copyMs,elapsed);
             }catch(Exception|LinkageError|OutOfMemoryError e){failure=e;}
             final PeopleResult value=result;final Throwable error=failure;final long cost=elapsed,loading=load;
             main.post(()->{
@@ -152,7 +156,7 @@ public final class PeoplePipeline implements AutoCloseable {
             });
         });}catch(RejectedExecutionException e){consumed.accept(null);gate.complete(ticket,SystemClock.elapsedRealtime(),-1);if(!closed)state("AI dijeda · worker sedang ditutup");}
     }
-    private long effectiveInterval(){return Math.max(gate.intervalMs(),preview.intervalFloorMs());}
+    private long effectiveInterval(){return Math.max(gate.intervalMs(),floorMs());}
     /** Menyiapkan 1 thread worker berprioritas rendah (THREAD_PRIORITY_BACKGROUND) agar AI tidak pernah memacetkan video/kendali. */
     private synchronized ExecutorService ensureWorker(){
         if(closed)return null;

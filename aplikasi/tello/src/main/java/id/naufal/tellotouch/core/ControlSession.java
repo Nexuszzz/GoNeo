@@ -16,6 +16,7 @@ public final class ControlSession implements AutoCloseable {
     private volatile Transport transport;
     private volatile int speed = 25;
     private volatile Rc output = Rc.ZERO;
+    private final StickShaper shaper = new StickShaper();
     private volatile boolean connecting, closed;
     private long lastTick;
     private volatile long lastLandSend;
@@ -33,6 +34,9 @@ public final class ControlSession implements AutoCloseable {
     public int speed() { return speed; }
     /** RC stick magnitude for all four axes, not physical speed in cm/s. */
     public void speed(int value) { speed = Math.max(MIN_SPEED, Math.min(MAX_SPEED, value)); }
+    /** How quickly a held key becomes the full RC value (Halus / Sedang / Langsung). */
+    public StickShaper.Response response() { return shaper.response(); }
+    public void response(StickShaper.Response value) { shaper.response(value); }
     public boolean connecting() { return connecting; }
     public void heartbeat() { policy.heartbeat(clock.getAsLong()); }
     public void foreground(boolean active) {
@@ -105,7 +109,7 @@ public final class ControlSession implements AutoCloseable {
     public Autopilot autopilot() { return autopilot; }
     public void autopilot(Autopilot value) { Autopilot old = autopilot; autopilot = value; if (old != null && old != value) old.cancelled(null); }
     public void cancelAutopilot(String reason) { Autopilot a = autopilot; autopilot = null; if (a != null) a.cancelled(reason); }
-    public void clearInput() { cancelAutopilot("Hover diminta; autopilot (ikuti / RTH / misi VGPS) dihentikan."); input.clear(); loop.execute(() -> send(Rc.ZERO.command())); }
+    public void clearInput() { cancelAutopilot("Hover diminta; autopilot (ikuti / RTH / misi VGPS) dihentikan."); input.clear(); loop.execute(() -> { shaper.reset(); output = Rc.ZERO; send(Rc.ZERO.command()); }); }
     /** Mengaktifkan status kontrol (arming) agar tombol takeoff dan gerak bisa digunakan. */
     public void arm() { input.clear(); policy.arm(clock.getAsLong()); }
     /** Mengirim perintah lepas landas ("takeoff") ke DJI Tello bila kondisi pra-terbang terpenuhi. */
@@ -121,6 +125,7 @@ public final class ControlSession implements AutoCloseable {
         if (policy.land(clock.getAsLong(), reason)) {
             lastLandSend = clock.getAsLong(); landSends = 1;
             loop.execute(() -> {
+                shaper.reset();
                 if (policy.phase() == FlightPolicy.Phase.LANDING) { send(Rc.ZERO.command()); send("land"); }
             });
         }
@@ -136,7 +141,7 @@ public final class ControlSession implements AutoCloseable {
     /**
      * Loop kendali utama 20 Hz (berjalan setiap 50 ms):
      * Membaca input sentuh manual (yang selalu mengalahkan autopilot bila digerakkan),
-     * mengecek batas keamanan FlightPolicy, lalu mengirim vektor "rc a b c d" ke Tello.
+     * meratakannya lewat StickShaper, mengecek batas keamanan FlightPolicy, lalu mengirim vektor "rc a b c d" ke Tello.
      */
     private void tick() {
         if (closed) return;
@@ -144,13 +149,15 @@ public final class ControlSession implements AutoCloseable {
             long now = clock.getAsLong(); double dt = lastTick == 0 ? .05 : Math.min(.2, (now - lastTick) / 1000.0); lastTick = now;
             Transport t = transport; if (t != null) t.step(now, dt);
             String reason = policy.autoLandReason(now); if (reason != null) land(reason);
-            Rc manual = input.vector(speed), wanted = manual; Autopilot auto = autopilot;
+            Rc manual = input.vector(speed), wanted = null; Autopilot auto = autopilot;
             if (auto != null) {
                 if (manual.moving()) cancelAutopilot("Kontrol manual mengambil alih; autopilot dihentikan.");
                 else if (policy.phase() != FlightPolicy.Phase.FLYING || !policy.armed()) cancelAutopilot("Autopilot dihentikan: drone tidak dalam kondisi terbang.");
-                else wanted = auto.command(now);
+                else { wanted = auto.command(now); shaper.follow(wanted); }
             }
+            if (wanted == null) wanted = shaper.step(manual, speed, dt);
             output = policy.allowed(wanted, now);
+            if (!output.equals(wanted)) shaper.reset(); // refused by a safety gate: start again from zero
             FlightPolicy.Phase p = policy.phase();
             if (p == FlightPolicy.Phase.FLYING || p == FlightPolicy.Phase.TAKING_OFF || policy.sendNeutralWhileLanding(now)) send(output.command());
             if (p == FlightPolicy.Phase.LANDING && landSends < 3 && now - lastLandSend > 1500) { send("land"); lastLandSend = now; landSends++; }

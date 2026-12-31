@@ -92,6 +92,15 @@ public final class HevcStream {
         ingestParameterSets(cached, false);
     }
 
+    /** Mengganti konfigurasi tebakan selama belum ada keyframe asli. Setelah keyframe, hanya video langsung yang berhak. */
+    public synchronized boolean replaceConfiguration(byte[] config) {
+        if (keys > 0 || config == null || dimensions(config) == null) return false;
+        vps = sps = pps = null;
+        configuration = null;
+        ingestParameterSets(config, false);
+        return configuration != null;
+    }
+
     /** Clears per-session random-access/keyframe state while preserving cached VPS/SPS/PPS for fast restart. */
     public synchronized void resetSession() {
         keys = 0;

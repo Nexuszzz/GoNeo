@@ -37,7 +37,7 @@
 
     <application
         android:name="id.naufal.tellotouch.TelloApplication"
-        android:label="SKOM DRONE"
+        android:label="SKOM SIARAN"
         android:icon="@drawable/ic_launcher"
         android:theme="@style/AppTheme"
         android:allowBackup="false"

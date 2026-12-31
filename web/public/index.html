@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b1013">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Siaran drone · SKOM</title>
+  <link rel="stylesheet" href="/nonton.css">
+</head>
+<body data-layar="masuk">
+  <main class="masuk" id="layar-masuk">
+    <form class="kartu" id="form-masuk" novalidate>
+      <p class="merek">SKOM DRONE</p>
+      <h1>Tonton siaran drone</h1>
+      <p class="keterangan">Masukkan PIN 6 angka dari pilot. Kamu hanya bisa menonton, kendali drone tetap di pilot.</p>
+      <label for="pin">PIN</label>
+      <input id="pin" name="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-describedby="galat" required>
+      <label for="nama">Nama kamu</label>
+      <input id="nama" name="nama" autocomplete="nickname" maxlength="24" placeholder="Operator">
+      <p class="galat" id="galat" role="alert" hidden></p>
+      <button class="utama" id="tombol-masuk" type="submit">Mulai menonton</button>
+    </form>
+  </main>
+
+  <main class="siaran" id="layar-siaran" hidden>
+    <section class="panggung" id="panggung" aria-label="Video drone">
+      <video id="video" autoplay muted playsinline></video>
+      <div class="tabir" id="tabir"><span class="pemutar" aria-hidden="true"></span><strong id="tabir-judul">Menyambungkan…</strong><p id="tabir-isi"></p></div>
+      <header class="atas">
+        <span class="lencana" id="lencana" data-nada="tunggu">MENYAMBUNG</span>
+        <span class="mode" id="mode"></span>
+        <span class="isi"></span>
+        <span class="penonton" id="penonton" hidden></span>
+        <button class="ikon" id="layar-penuh" type="button" aria-label="Layar penuh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+      </header>
+    </section>
+
+    <section class="data" aria-label="Data penerbangan">
+      <div class="status-terbang"><span class="cap">Status</span><strong id="fase">—</strong><small id="kontrol"></small></div>
+      <dl class="angka">
+        <div><dt>Baterai</dt><dd id="baterai">—</dd></div>
+        <div><dt>Tinggi</dt><dd id="tinggi">—</dd></div>
+        <div><dt>Video</dt><dd id="fps">—</dd></div>
+      </dl>
+      <div class="stik" aria-label="Posisi stik pilot">
+        <figure><svg viewBox="-50 -50 100 100" aria-hidden="true"><circle r="46"/><path d="M-46 0H46M0-46V46"/><circle class="titik" id="stik-kiri" r="9"/></svg><figcaption>Naik/turun · Putar</figcaption></figure>
+        <figure><svg viewBox="-50 -50 100 100" aria-hidden="true"><circle r="46"/><path d="M-46 0H46M0-46V46"/><circle class="titik" id="stik-kanan" r="9"/></svg><figcaption>Maju/mundur · Geser</figcaption></figure>
+      </div>
+      <div class="riwayat"><span class="cap">Perintah terakhir pilot</span><ol id="riwayat"><li class="kosong">Belum ada perintah.</li></ol></div>
+    </section>
+  </main>
+  <script type="module" src="/nonton.js"></script>
+</body>
+</html>

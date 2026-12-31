@@ -19,6 +19,7 @@ public final class PeopleOverlay extends View {
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint background = new Paint();
     private PeopleResult result;
+    private float[] target;
     private int videoWidth = 1920, videoHeight = 1080;
 
     /** Konstruktor pemanggilan langsung dari kode Java. */
@@ -67,6 +68,13 @@ public final class PeopleOverlay extends View {
         invalidate();
     }
 
+    /** Orang yang sedang diikuti {kiri, atas, kanan, bawah}, digambar lebih tegas; null bila tidak ada. */
+    public void target(float[] value) {
+        if (value == null && target == null) return;
+        target = value;
+        invalidate();
+    }
+
     /** Menghapus semua kotak deteksi dari layar (mis. saat AI dimatikan atau video dijeda). */
     public void clear() {
         result = null;
@@ -83,8 +91,12 @@ public final class PeopleOverlay extends View {
         for (PersonBox p : value.boxes) {
             float l = fit.left + p.left * fit.width, t = fit.top + p.top * fit.height;
             float r = fit.left + p.right * fit.width, b = fit.top + p.bottom * fit.height;
+            boolean followed = target != null && target[0] == p.left && target[1] == p.top && target[2] == p.right && target[3] == p.bottom;
+            stroke.setColor(followed ? 0xfff6bd75 : 0xffc7f783);
+            stroke.setStrokeWidth((followed ? 4 : 2) * getResources().getDisplayMetrics().density);
+            background.setColor(followed ? 0xe6f6bd75 : 0xe6c7f783);
             canvas.drawRect(l, t, r, b, stroke);
-            String text = String.format(Locale.ROOT, "ORANG %d%%", Math.round(p.score * 100));
+            String text = followed ? "DIIKUTI" : String.format(Locale.ROOT, "ORANG %d%%", Math.round(p.score * 100));
             float h = label.getTextSize() + 8, w = label.measureText(text) + 12, y = Math.max(h, t);
             canvas.drawRect(l, y - h, Math.min(getWidth(), l + w), y, background);
             canvas.drawText(text, l + 6, y - 5, label);

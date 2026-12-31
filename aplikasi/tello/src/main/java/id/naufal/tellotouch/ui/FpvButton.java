@@ -9,7 +9,7 @@ import android.widget.Button;
 /** Code-drawn icons: compact FPV tools with visible labels and normal Button semantics. */
 @android.annotation.SuppressLint("ViewConstructor") // Programmatic tool with an explicit icon; not XML-inflated.
 public final class FpvButton extends Button {
-    public enum Icon { MENU, MEDIA, AI, SOUND, PHOTO, RECORD, STOP, HOVER, MIC, FOLLOW, GEAR, HOME }
+    public enum Icon { MENU, MEDIA, AI, SOUND, PHOTO, RECORD, STOP, HOVER, MIC, FOLLOW, GEAR, HOME, LIVE, ASK, VOICE }
     private final Icon icon;
     private final Paint paint = new Paint(3);
     private final Path path = new Path();
@@ -30,6 +30,15 @@ public final class FpvButton extends Button {
         paint.setColor(getCurrentTextColor()); paint.setStrokeWidth(1.6f); paint.setStrokeCap(Paint.Cap.ROUND);
         switch (icon) {
             case MENU -> { for (int y = -6; y <= 6; y += 6) canvas.drawLine(-7, y, 7, y, paint); }
+            case LIVE -> {
+                canvas.drawCircle(0, 0, 2.4f, paint);
+                for (int r2 = 6; r2 <= 10; r2 += 4) { canvas.drawArc(-r2, -r2, r2, r2, -45, 90, false, paint); canvas.drawArc(-r2, -r2, r2, r2, 135, 90, false, paint); }
+            }
+            case ASK -> {
+                path.reset(); path.moveTo(-4, 7); path.lineTo(-7, 11); path.lineTo(-7, 6); canvas.drawRoundRect(-10, -9, 10, 7, 4, 4, paint); canvas.drawPath(path, paint);
+                for (int x = -5; x <= 5; x += 5) canvas.drawCircle(x, -1, 1, paint);
+            }
+            case VOICE -> { float[] tinggi = {4, 8, 11, 8, 4}; for (int i = 0; i < 5; i++) canvas.drawLine(-8 + i * 4, -tinggi[i] / 1.4f, -8 + i * 4, tinggi[i] / 1.4f, paint); }
             case GEAR -> {
                 canvas.drawCircle(0, 0, 3.2f, paint); canvas.drawCircle(0, 0, 7, paint);
                 for (int i = 0; i < 8; i++) { double a = i * Math.PI / 4; canvas.drawLine((float) Math.cos(a) * 7, (float) Math.sin(a) * 7, (float) Math.cos(a) * 10, (float) Math.sin(a) * 10, paint); }

@@ -17,7 +17,7 @@ if ($Test) {
     Write-Host '=== 1/3: Moontopia (Neo 1) JS & Java protocol tests ==='
     Push-Location (Join-Path $PSScriptRoot 'neo')
     try {
-        & node --test tests/input.test.cjs tests/camera.test.cjs
+        & node --test tests/input.test.cjs tests/camera.test.cjs tests/siaran.test.cjs
         if ($LASTEXITCODE -ne 0) { throw 'Tes JS Moontopia gagal' }
         $neoClasses = Join-Path $PSScriptRoot 'neo\build\offline-test-classes'
         New-Item -ItemType Directory -Path $neoClasses -Force | Out-Null
@@ -49,6 +49,7 @@ if ($Test) {
             'SkyskoStabilityTests',
             'VideoRecoveryLoopbackTests',
             'VideoRecoveryTests',
+            'O4PictureTests',
             'PersonPipelineTests'
         )) {
             & java -ea -cp $neoClasses $suite
@@ -58,12 +59,12 @@ if ($Test) {
         Pop-Location
     }
 
-    Write-Host '=== 2/3: Tello 1.15.2 & Hub JUnit tests ==='
-    & (Join-Path $PSScriptRoot 'gradlew.bat') --console=plain :tello:testDebugUnitTest :app:testDebugUnitTest
+    Write-Host '=== 2/3: Siaran, Tello 1.15.2 & Hub JUnit tests ==='
+    & (Join-Path $PSScriptRoot 'gradlew.bat') --console=plain :siaran:testDebugUnitTest :tello:testDebugUnitTest :app:testDebugUnitTest
     if ($LASTEXITCODE -ne 0) { throw 'Tes JUnit Tello / Hub gagal' }
 }
 
-Write-Host '=== 3/3: Assemble SKOM DRONE 2.0.0 APKs ==='
+Write-Host '=== 3/3: Assemble SKOM SIARAN 2.5.0 APKs ==='
 & (Join-Path $PSScriptRoot 'gradlew.bat') --console=plain :app:assembleDebug
 if ($LASTEXITCODE -ne 0) { throw 'Build Android SKOM DRONE Hub gagal' }
 
@@ -71,14 +72,14 @@ $outDir = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 $armSrc = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-arm64-v8a-debug.apk'
 $uniSrc = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-universal-debug.apk'
-$armDst = Join-Path $outDir 'SKOM-DRONE-2.0.1-arm64-debug.apk'
-$uniDst = Join-Path $outDir 'SKOM-DRONE-2.0.1-universal-debug.apk'
+$armDst = Join-Path $outDir 'SKOM-SIARAN-2.5.0-arm64-debug.apk'
+$uniDst = Join-Path $outDir 'SKOM-SIARAN-2.5.0-universal-debug.apk'
 Copy-Item -LiteralPath $armSrc -Destination $armDst -Force
 Copy-Item -LiteralPath $uniSrc -Destination $uniDst -Force
 
 $armHash = (Get-FileHash -LiteralPath $armDst -Algorithm SHA256).Hash
 $uniHash = (Get-FileHash -LiteralPath $uniDst -Algorithm SHA256).Hash
-Write-Output "APK ARM64:     dist/SKOM-DRONE-2.0.1-arm64-debug.apk"
+Write-Output "APK ARM64:     dist/SKOM-SIARAN-2.5.0-arm64-debug.apk"
 Write-Output "SHA256 ARM64:  $armHash"
-Write-Output "APK UNIVERSAL: dist/SKOM-DRONE-2.0.1-universal-debug.apk"
+Write-Output "APK UNIVERSAL: dist/SKOM-SIARAN-2.5.0-universal-debug.apk"
 Write-Output "SHA256 UNIV:   $uniHash"

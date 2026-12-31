@@ -27,7 +27,7 @@ import org.tensorflow.lite.Interpreter;
 public final class PersonDetector implements AutoCloseable {
     public static final String ASSET = "person_efficientdet_lite0_int8.tflite";
     public static final int SIZE = 320;
-    public static final float THRESHOLD = .45f;
+    public static final float THRESHOLD = .45f, FAINT = .28f;
     private final Interpreter interpreter;
     private final Bitmap square = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
     private final Canvas canvas = new Canvas(square);
@@ -71,7 +71,30 @@ public final class PersonDetector implements AutoCloseable {
      * Menjalankan inferensi deteksi orang pada satu frame kamera Tello (320x320 RGB UINT8)
      * melalui interpreter.runForMultipleInputsOutputs() lalu memfilter kelas orang (COCO 0) >= 0,45.
      */
-    public List<PersonBox> detect(Bitmap frame) {
+    public List<PersonBox> detect(Bitmap frame) { return detect(frame, THRESHOLD, false); }
+    /** Untuk ikuti orang: juga yang kurang yakin, lengkap dengan warna bajunya. */
+    public List<PersonBox> detectWithLook(Bitmap frame) { return detect(frame, FAINT, true); }
+    private List<PersonBox> detect(Bitmap frame, float threshold, boolean look) {
+        BoxMath.Fit fit = run(frame); List<PersonBox> people = new ArrayList<>();
+        for (int i = 0; i < found(); i++) {
+            PersonBox p = BoxMath.person(boxes[0][i], classes[0][i], scores[0][i], threshold, fit, SIZE);
+            if (p != null) people.add(!look ? p : new PersonBox(p.left(), p.top(), p.right(), p.bottom(), p.score(), CiriOrang.of(pixels, SIZE, SIZE,
+                    fit.left() + p.left() * fit.width(), fit.top() + p.top() * fit.height(), fit.left() + p.right() * fit.width(), fit.top() + p.bottom() * fit.height())));
+        }
+        return people;
+    }
+    /** Semua benda yang dikenal model (80 jenis), untuk menjawab "kamu lihat apa?" tanpa internet. */
+    public List<BendaTerlihat.Benda> objects(Bitmap frame) {
+        BoxMath.Fit fit = run(frame); List<BendaTerlihat.Benda> all = new ArrayList<>();
+        for (int i = 0; i < found(); i++) {
+            // Kotaknya dihitung sama untuk semua jenis; BoxMath hanya menerima kelas 0, jadi jenis aslinya dibawa terpisah.
+            PersonBox box = BoxMath.person(boxes[0][i], 0, scores[0][i], THRESHOLD, fit, SIZE);
+            if (box != null && Float.isFinite(classes[0][i])) all.add(new BendaTerlihat.Benda(Math.round(classes[0][i]), box.left(), box.right(), box.score()));
+        }
+        return all;
+    }
+    private int found() { return Float.isFinite(count[0]) ? Math.max(0, Math.min(boxes[0].length, (int) count[0])) : 0; }
+    private BoxMath.Fit run(Bitmap frame) {
         BoxMath.Fit fit = BoxMath.fit(SIZE, SIZE, frame.getWidth(), frame.getHeight());
         canvas.drawColor(Color.BLACK);
         canvas.drawBitmap(frame, null, new RectF(fit.left(), fit.top(), fit.left() + fit.width(), fit.top() + fit.height()), paint);
@@ -80,13 +103,7 @@ public final class PersonDetector implements AutoCloseable {
         // Pinned model consumes RGB UINT8 bytes (not BGR, not an extra float normalization).
         for (int rgb : pixels) { input.put((byte) (rgb >> 16)); input.put((byte) (rgb >> 8)); input.put((byte) rgb); }
         input.rewind(); interpreter.runForMultipleInputsOutputs(new Object[]{input}, outputs);
-        List<PersonBox> people = new ArrayList<>();
-        int n = Float.isFinite(count[0]) ? Math.max(0, Math.min(boxes[0].length, (int) count[0])) : 0;
-        for (int i = 0; i < n; i++) {
-            PersonBox person = BoxMath.person(boxes[0][i], classes[0][i], scores[0][i], THRESHOLD, fit, SIZE);
-            if (person != null) people.add(person);
-        }
-        return people;
+        return fit;
     }
     /** Menutup interpreter LiteRT dan membebaskan bitmap kerja saat deteksi AI dihentikan. */
     @Override public void close() { interpreter.close(); square.recycle(); }

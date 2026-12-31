@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture;
 import android.net.*;
 import android.os.*;
 import android.view.Surface;
+import id.skom.siaran.Siaran;
 import id.zekken.moontopia.core.*;
 import org.json.*;
 import java.net.DatagramSocket;
@@ -17,6 +18,8 @@ public final class ControlService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ArrayDeque<String> logs = new ArrayDeque<>();
     public NeoClient neo;
+    /** Posisi perkiraan dan gerak terukur untuk perintah suara, mode Wi-Fi dan simulator. */
+    public id.zekken.moontopia.suara.NeoGerak gerak;
     public BleConnector ble;
     public NeoWifiLink wifi;
     public RcN3UsbProbe rcn3;
@@ -24,6 +27,13 @@ public final class ControlService extends Service {
     private volatile boolean rcn3LoggedFirstStick;
     private volatile boolean panelOpen;
     public HevcDecoder decoder;
+    /** Siaran online satu arah; tidak punya akses ke perintah terbang. */
+    public Siaran siaran;
+    /** Keadaan layar pilot yang ikut dikirim ke penonton (diisi MainActivity). */
+    public boolean siaranVideo;
+    public long siaranFps;
+    public int siaranOrang = -1;
+    private long siaranDataAt;
     public SurfaceTexture sharedSurfaceTexture;
     public Surface sharedSurface;
     private Network wifiNetwork;
@@ -146,6 +156,98 @@ public final class ControlService extends Service {
     public JSONArray devices = new JSONArray();
     private boolean foregroundService, networkWork, simFlying, simLanding;
     private double x, y, height, gain = .25;
+    private double simArah;
+    /** Yang dibutuhkan ikuti orang dari layar: gambar hidup, AI yang lebih rapat, dan tempat menampilkan sasarannya. Thread utama. */
+    public interface LayarOrang { boolean adaGambar(); void rapat(boolean ya); }
+    public volatile LayarOrang layarOrang;
+    private id.naufal.tellotouch.core.SimPeople simOrang;
+    private double simAwalX, simAwalY, simAwalArah;
+    private boolean mengikutiTadi;
+    private String catatanTadi = "";
+
+    /** @return alasan drone belum bisa bergerak sendiri, atau null. */
+    private String belumBisaSendiri() {
+        if (o4Mode) return "Di mode RC-N3 drone dikendalikan remote. Pakai mode Wi-Fi.";
+        if (!neo.input.enabled()) return "Aktifkan kontrol dulu.";
+        if (!demo && !neo.controlReady()) return "Tunggu data Neo.";
+        if (!gerak.mengudara()) return "Terbangkan drone dulu.";
+        if (mendaratSedang()) return "Drone sedang mendarat.";
+        return null;
+    }
+
+    private String mulai(String nama, String tolak) {
+        commandStatus = tolak == null ? nama + " dimulai · tekan Netral atau sentuh stik untuk berhenti" : tolak;
+        log("GERAK", tolak == null ? nama + " dimulai · " + gerak.diagnostics() : nama + " ditolak · " + tolak);
+        return tolak;
+    }
+
+    /** Pulang ke sekitar titik lepas landas. @return alasan penolakan atau null. */
+    public String pulang() {
+        String tolak = belumBisaSendiri();
+        return mulai("RTH", tolak != null ? tolak : gerak.pulang(NeoClient.now()));
+    }
+
+    /** @return alasan penolakan atau null. */
+    public String ikuti(boolean nyala) {
+        if (!nyala) { if (gerak.mengikuti()) hentikanSendiri("Ikuti orang dimatikan. Drone diam."); return null; }
+        String tolak = belumBisaSendiri();
+        if (tolak == null && !demo && (layarOrang == null || !layarOrang.adaGambar())) tolak = "Gambar kamera belum ada.";
+        if (tolak == null) tolak = gerak.ikuti(NeoClient.now());
+        if (tolak == null && demo) {
+            simOrang = new id.naufal.tellotouch.core.SimPeople(id.naufal.tellotouch.core.FollowController.Drone.NEO);
+            simOrang.start(NeoClient.now());
+            simAwalX = x; simAwalY = y; simAwalArah = simArah;
+        }
+        return mulai("Ikuti orang", tolak);
+    }
+
+    public void hentikanSendiri(String sebab) {
+        gerak.hentikan(sebab);
+        if (neo.input.enabled()) neo.input.instantNeutral(NeoClient.now());
+    }
+
+    /** Hasil deteksi orang dari kamera; waktunya memakai jam layar (elapsedRealtime). */
+    public void orangTerlihat(id.zekken.moontopia.ai.PeopleResult hasil) {
+        if (hasil == null || demo || !gerak.mengikuti()) return;
+        long now = NeoClient.now();
+        gerak.lihat(kotak(hasil.boxes), kotak(hasil.faint), now - (SystemClock.elapsedRealtime() - hasil.frameAt), now);
+    }
+
+    private static List<id.naufal.tellotouch.ai.PersonBox> kotak(List<PersonBox> asal) {
+        List<id.naufal.tellotouch.ai.PersonBox> hasil = new ArrayList<>();
+        for (PersonBox p : asal) hasil.add(new id.naufal.tellotouch.ai.PersonBox(p.left, p.top, p.right, p.bottom, p.score, p.look));
+        return hasil;
+    }
+
+    /** Orang tiruan di simulator, mulai 3,5 m di depan drone saat Ikuti ditekan. */
+    private void tickOrangSimulasi(long now) {
+        if (simOrang == null) return;
+        if (!demo || !simFlying || !gerak.mengikuti()) { simOrang = null; return; }
+        double a = Math.toRadians(simAwalArah), dx = x - simAwalX, dy = y - simAwalY;
+        simOrang.record(now, new id.naufal.tellotouch.core.SimPeople.Pose(dx * Math.cos(a) - dy * Math.sin(a), dx * Math.sin(a) + dy * Math.cos(a), simArah - simAwalArah, Math.max(.3, height)));
+        List<id.naufal.tellotouch.ai.PersonBox> terlihat = simOrang.detect(now);
+        if (terlihat != null) gerak.lihat(terlihat, List.of(), now, now);
+    }
+
+    /** Keadaan gerak sendiri untuk layar. */
+    private JSONObject statusGerak(long now) throws JSONException {
+        double jauh = gerak.jarakH();
+        JSONObject g = new JSONObject().put("udara", !o4Mode && gerak.mengudara()).put("rth", gerak.sedangPulang()).put("ikuti", gerak.mengikuti())
+                .put("teks", gerak.kegiatan()).put("jarakH", Double.isNaN(jauh) ? JSONObject.NULL : Math.round(jauh * 10) / 10.0)
+                .put("naik", gerak.naikDulu()).put("jarakIkuti", gerak.ikut().targetM());
+        if (simOrang != null) {
+            double[] p = simOrang.person(now); double a = Math.toRadians(simAwalArah);
+            g.put("orang", new JSONArray().put(simAwalX + p[0] * Math.cos(a) + p[1] * Math.sin(a)).put(simAwalY + p[1] * Math.cos(a) - p[0] * Math.sin(a)));
+        }
+        return g.put("arah", demo ? simArah : 0);
+    }
+
+    public void aturRth(int cm) { gerak.naikDulu(cm); getSharedPreferences("moontopia_neo", 0).edit().putInt("rth_naik", gerak.naikDulu()).apply(); }
+    public void aturJarakIkuti(double meter) { gerak.ikut().targetM(meter); getSharedPreferences("moontopia_neo", 0).edit().putFloat("ikuti_jarak", (float) gerak.ikut().targetM()).apply(); }
+    public double tinggiSimulator() { return height; }
+    public boolean mendaratSedang() { return demo ? simLanding : neo.forceLanding(); }
+    /** Wi-Fi Neo yang sedang dipakai, atau null. */
+    public Network jaringanNeo() { return wifiNetwork; }
     private long lastTick;
     public String identity;
     public String aiSummary = "OFF";
@@ -214,6 +316,9 @@ public final class ControlService extends Service {
                     }
                 });
             }
+            public void restarted() {
+                main.post(() -> { if (o4Mode && rcn3 != null) rcn3.decoderRestarted(); });
+            }
             public void error(String message, boolean wasBootstrap) {
                 if (wasBootstrap) {
                     int failedGeneration = decoder.generation();
@@ -263,6 +368,7 @@ public final class ControlService extends Service {
                 });
             }
             public void video(HevcStream.Frame frame) {
+                if (frame.keyframe) rememberVideoConfig("moontopia_neo", frame.configuration);
                 if (decoder != null) decoder.offer(frame);
                 VideoListener target = videoListener;
                 if (target != null) target.frame(frame);
@@ -292,6 +398,9 @@ public final class ControlService extends Service {
                 });
             }
         });
+        gerak = new id.zekken.moontopia.suara.NeoGerak(neo.input);
+        gerak.naikDulu(prefs.getInt("rth_naik", 0));
+        gerak.ikut().targetM(prefs.getFloat("ikuti_jarak", 3.5f));
         // Berbagi cache VPS/SPS/PPS dari sesi Wi-Fi maupun sesi O4 agar instalasi/pindah mode tidak mentok cfg=---.
         byte[] wifiSeed = readO4Seed("moontopia_neo");
         if (wifiSeed == null) wifiSeed = readO4Seed("moontopia_o4");
@@ -361,6 +470,7 @@ public final class ControlService extends Service {
             }
             public void video(HevcStream.Frame frame) {
                 if (!o4Mode) return;
+                if (frame.keyframe) rememberVideoConfig("moontopia_o4", frame.configuration);
                 if (decoder != null) decoder.offerO4(frame, rcn3.softwareBootstrap());
                 VideoListener target = videoListener;
                 if (target != null) target.frame(frame);
@@ -396,9 +506,28 @@ public final class ControlService extends Service {
                 }
             }
         });
+        siaran = new Siaran(this, pesan -> log("SIARAN", pesan));
         lastTick = SystemClock.elapsedRealtime();
         main.post(tick);
         log("APP", "MOONTOPIA 1.0.13 Native · O4 Auto-GDR + Auto 09/FD + Anti-Freeze Surface + Wi-Fi Utuh");
+    }
+
+    private record SavedConfig(byte[] bytes, long at) {}
+    private final java.util.concurrent.ConcurrentHashMap<String, SavedConfig> savedConfigs = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Mencatat konfigurasi yang terbukti lewat keyframe asli beserta waktunya, supaya cache basi tidak menang. */
+    private void rememberVideoConfig(String preferences, byte[] configuration) {
+        if (configuration == null || configuration.length < 12 || configuration.length > 2048) return;
+        long now = NeoClient.now();
+        SavedConfig last = savedConfigs.get(preferences);
+        if (last != null && now - last.at() < 5000 && Arrays.equals(last.bytes(), configuration)) return;
+        savedConfigs.put(preferences, new SavedConfig(configuration, now));
+        getSharedPreferences(preferences, 0).edit().putString("hevc_csd", Duml.hex(configuration))
+                .putLong("hevc_csd_at", System.currentTimeMillis()).apply();
+    }
+
+    private long configProvenAt(String preferences) {
+        return getSharedPreferences(preferences, 0).getLong("hevc_csd_at", 0);
     }
 
     private byte[] readO4Seed(String preferences) {
@@ -491,7 +620,8 @@ public final class ControlService extends Service {
             startForegroundService(new Intent(this, ControlService.class));
             if (decoder != null) decoder.reset();
             if (rcn3 != null) {
-                rcn3.seedVideoConfig(readO4Seed("moontopia_o4"), readO4Seed("moontopia_neo"));
+                rcn3.seedVideoConfig(readO4Seed("moontopia_o4"), configProvenAt("moontopia_o4"),
+                        readO4Seed("moontopia_neo"), configProvenAt("moontopia_neo"));
                 rcn3.setO4Mode(true);
                 if (!rcn3.active()) rcn3.scanAndStart();
                 status = rcn3.liveStatus();
@@ -710,6 +840,7 @@ public final class ControlService extends Service {
 
     public void setPanelOpen(boolean open) {
         panelOpen = open;
+        if (open) gerak.hentikan(null);
         if (open && neo.input.enabled()) neo.input.instantNeutral(NeoClient.now());
     }
 
@@ -720,6 +851,7 @@ public final class ControlService extends Service {
     }
 
     public void neutral() {
+        gerak.hentikan(null);
         neo.cancelForceLand();
         neo.input.instantNeutral(NeoClient.now());
         commandStatus = "Input netral";
@@ -735,6 +867,7 @@ public final class ControlService extends Service {
     }
 
     public void flight(int action) {
+        gerak.hentikan(null);
         if (o4Mode) { commandStatus = "Mode O4: gunakan stik/tombol asli RC-N3 untuk Takeoff/Land"; return; }
         if (demo) {
             if (action == 1 && !neo.input.enabled()) { commandStatus = "Aktifkan kontrol dulu"; return; }
@@ -753,6 +886,7 @@ public final class ControlService extends Service {
     }
 
     public void forceLand() {
+        gerak.hentikan(null);
         if (o4Mode) { commandStatus = "Mode O4: gunakan stik/tombol asli RC-N3 untuk mendarat"; return; }
         if (demo) { simLanding = true; commandStatus = "Simulator force-land (turun manual)"; log("SIM", commandStatus); }
         else neo.forceLand();
@@ -765,8 +899,11 @@ public final class ControlService extends Service {
             lastTick = t;
             if (demo && simFlying) {
                 double[] a = neo.input.flightSample(NeoClient.now());
-                x = Math.max(-20, Math.min(20, x + a[0] * dt * 4));
-                y = Math.max(-20, Math.min(20, y + a[1] * dt * 4));
+                double r = Math.toRadians(simArah), kanan = (a[0] * Math.cos(r) + a[1] * Math.sin(r)) * 4, depan = (a[1] * Math.cos(r) - a[0] * Math.sin(r)) * 4;
+                simArah = ((simArah + a[3] * 100 * dt) % 360 + 540) % 360 - 180;
+                x = Math.max(-20, Math.min(20, x + kanan * dt));
+                y = Math.max(-20, Math.min(20, y + depan * dt));
+                gerak.amati(true, (int) Math.round(depan * 10), (int) Math.round(kanan * 10), simArah, (int) Math.round(height * 100), 0, NeoClient.now());
                 height = Math.max(0, Math.min(10, height + (simLanding ? -.6 : a[2] * 2) * dt));
                 if (height == 0) {
                     simFlying = simLanding = false;
@@ -774,11 +911,66 @@ public final class ControlService extends Service {
                     commandStatus = "Simulator mendarat · kontrol dikunci";
                 }
             }
+            long nt = NeoClient.now();
+            if (!demo && !o4Mode) gerak.amati(neo.telemetry(), nt);
+            else if (!simFlying) gerak.amati(false, 0, 0, 0, 0, 0, nt);
+            tickOrangSimulasi(nt);
+            if (!o4Mode) gerak.tick(demo ? simFlying : neo.controlReady(), nt);
+            if (mengikutiTadi != gerak.mengikuti()) {
+                mengikutiTadi = gerak.mengikuti();
+                LayarOrang layar = layarOrang;
+                if (layar != null && !demo) layar.rapat(mengikutiTadi);
+            }
+            if (!catatanTadi.equals(gerak.catatan())) {
+                catatanTadi = gerak.catatan();
+                if (!catatanTadi.isEmpty()) { commandStatus = catatanTadi; log("GERAK", catatanTadi + " · " + gerak.diagnostics()); }
+            }
             // Hold Wi-Fi low-latency + partial WakeLock whenever Neo Wi-Fi or RC-N3 O4 USB-C session is active!
             tuneWifi((o4Mode && rcn3 != null && rcn3.active()) || (!demo && !o4Mode && (neo.linked() || wifiNetwork != null || wifi.active())));
+            kirimSiaran(t);
             main.postDelayed(this, 50);
         }
     };
+
+    /** Mengirim telemetri 5 Hz ke penonton. Galat apa pun di sini tidak boleh menghentikan tick. */
+    private void kirimSiaran(long t) {
+        if (siaran == null || !siaran.aktif()) return;
+        try {
+            if (demo && foreground) siaran.simulator(x, y, height);
+            if (t - siaranDataAt < 200) return;
+            siaranDataAt = t;
+            siaran.telemetri(dataSiaran());
+        } catch (JSONException | RuntimeException e) {
+            log("SIARAN", "Telemetri dilewati: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Hanya data yang memang untuk penonton: tidak ada SSID, sandi, alamat perangkat, atau log. */
+    private String dataSiaran() throws JSONException {
+        long now = NeoClient.now();
+        NeoTelemetry t = demo ? null : o4Mode ? rcn3.lastTelemetry() : neo.telemetry();
+        boolean fresh = t != null && (o4Mode ? t.fresh(now) : t.freshForControl(now));
+        NeoBattery energy = demo ? null : o4Mode ? rcn3.lastBattery() : neo.battery();
+        double[] axes;
+        if (o4Mode) {
+            RcN3Sticks.Sample s = rcn3.lastSticks();
+            axes = s == null ? new double[4] : new double[]{s.roll, s.pitch, s.throttle, s.yaw};
+        } else {
+            axes = neo.input.sample(now);
+            for (int i = 0; i < axes.length; i++) axes[i] /= neo.input.currentGain();
+        }
+        JSONArray sumbu = new JSONArray();
+        for (double a : axes) sumbu.put(Math.round(Math.max(-1, Math.min(1, a)) * 100) / 100.0);
+        String fase = demo ? (simLanding ? "mendarat" : simFlying ? "terbang" : "darat")
+                : !fresh ? "menunggu"
+                : (t.motors || t.inAir) ? (!o4Mode && neo.forceLanding() ? "mendarat" : "terbang") : "darat";
+        return new JSONObject().put("v", 1).put("mode", demo ? "demo" : o4Mode ? "o4" : "wifi")
+                .put("video", !demo && foreground && siaranVideo).put("layar", foreground).put("fps", siaranFps)
+                .put("baterai", energy != null && energy.fresh(now) ? energy.percent : JSONObject.NULL)
+                .put("tinggi", demo ? height : fresh ? t.height : JSONObject.NULL)
+                .put("sumbu", sumbu).put("kontrol", !o4Mode && neo.input.enabled())
+                .put("fase", fase).put("perintah", o4Mode ? "" : commandStatus).put("orang", siaranOrang).toString();
+    }
 
     private void startNotification() {
         NotificationManager manager = getSystemService(NotificationManager.class);
@@ -861,6 +1053,7 @@ public final class ControlService extends Service {
                     .put("ssid", ssid).put("credentials", !password.isEmpty()).put("tx", neo.tx()).put("rx", neo.rx())
                     .put("age", demo ? -1 : (o4Mode ? (rcn3 == null ? -1 : rcn3.videoAgeMs()) : neo.age()))
                     .put("ackAge", demo || o4Mode ? -1 : neo.ackAge()).put("gain", gain);
+            out.put("gerak", statusGerak(nowMs));
             out.put("simFlying", simFlying).put("x", x).put("y", y).put("height", demo ? height : JSONObject.NULL)
                     .put("axes", new JSONArray(o4Mode && rcn3 != null && rcn3.lastSticks() != null
                             ? new double[]{rcn3.lastSticks().roll, rcn3.lastSticks().pitch, rcn3.lastSticks().throttle, rcn3.lastSticks().yaw}
@@ -923,6 +1116,7 @@ public final class ControlService extends Service {
         wifi.cancel();
         neo.stop();
         ble.close();
+        if (siaran != null) siaran.tutup();
         if (rcn3 != null) { rcn3.close(); rcn3 = null; }
         if (decoder != null) { decoder.close(); decoder = null; }
         if (sharedSurface != null) { try { sharedSurface.release(); } catch (Exception ignored) {} sharedSurface = null; }

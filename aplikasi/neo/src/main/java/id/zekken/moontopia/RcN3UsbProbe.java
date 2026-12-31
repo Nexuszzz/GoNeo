@@ -21,6 +21,7 @@ import id.zekken.moontopia.core.NeoTelemetry;
 import id.zekken.moontopia.core.NeoBattery;
 import id.zekken.moontopia.core.NeoWire;
 import id.zekken.moontopia.core.O4AutoGdr;
+import id.zekken.moontopia.core.O4ConfigTrial;
 import id.zekken.moontopia.core.O4KeyframeRequests;
 import id.zekken.moontopia.core.RcN3Analyzer;
 import id.zekken.moontopia.core.RcN3O4Protocol;
@@ -56,6 +57,8 @@ public final class RcN3UsbProbe {
     private static final String ACTION_USB_PERMISSION = "id.zekken.moontopia.RCN3_USB_PERMISSION";
     private final O4KeyframeRequests requests = new O4KeyframeRequests();
     private final O4AutoGdr autoGdr = new O4AutoGdr();
+    private final O4ConfigTrial trial = new O4ConfigTrial();
+    private long lastPictureCheck;
 
     private final Context context;
     private final UsbManager usbManager;
@@ -157,10 +160,9 @@ public final class RcN3UsbProbe {
         o4Assembler.onLiveConfiguration(this::liveConfiguration);
         liveConfig = false;
         bootstrapStatus = "";
-        byte[] seed = cachedConfig != null ? cachedConfig : wifiConfig;
-        if (seed != null) o4Hevc.seedConfiguration(seed);
-        configSource = cachedConfig != null ? "cache O4"
-                : wifiConfig != null ? "cache Wi-Fi lama · kecocokan belum diketahui" : "belum ada";
+        O4ConfigTrial.Candidate seed = trial.current();
+        if (seed != null) o4Hevc.seedConfiguration(seed.config());
+        configSource = seed == null ? "belum ada" : label(seed);
     }
 
     private void liveConfiguration(byte[] cfg) {
@@ -182,6 +184,7 @@ public final class RcN3UsbProbe {
         }
         listener.log("VPS/SPS/PPS diterima · " + configSource);
         cachedConfig = cfg.clone();
+        trial.live(cachedConfig);
         listener.videoConfig(cfg);
     }
 
@@ -232,9 +235,55 @@ public final class RcN3UsbProbe {
     public long stickFrames() { return analyzer.stickFrames(); }
     public String status() { return lastStatus; }
 
-    public void seedVideoConfig(byte[] o4, byte[] wifi) {
+    /** @param o4At @param wifiAt waktu konfigurasi terakhir terbukti dari video langsung (0 = tidak diketahui). */
+    public void seedVideoConfig(byte[] o4, long o4At, byte[] wifi, long wifiAt) {
         cachedConfig = o4;
         wifiConfig = wifi;
+        trial.candidates(O4ConfigTrial.order(o4, o4At, wifi, wifiAt));
+    }
+
+    private static String label(O4ConfigTrial.Candidate c) {
+        int[] size = HevcStream.dimensions(c.config());
+        return c.source() + " " + size[0] + "x" + size[1];
+    }
+
+    /** True bila gambar tanpa keyframe perlu diperiksa apakah benar-benar terisi. */
+    public boolean needsPictureCheck(long now) {
+        if (!o4Mode || !running || trial.settled() || !o4Hevc.bootstrapActive() || now - lastPictureCheck < 500) return false;
+        lastPictureCheck = now;
+        return true;
+    }
+
+    public void pictureChecked(double blank, long now) {
+        synchronized (o4Protocol) {
+            if (!o4Mode || !running || !o4Hevc.bootstrapActive()) return;
+            apply(trial.observe(blank, now), Math.round(blank * 100) + "% gambar kosong");
+        }
+    }
+
+    /** Gambar terisi lagi dari awal, jadi waktu penilaiannya juga diulang. */
+    public void decoderRestarted() { trial.decoderRestarted(); }
+
+    private boolean apply(O4ConfigTrial.Step step, String why) {
+        if (step == O4ConfigTrial.Step.SWITCH) {
+            O4ConfigTrial.Candidate c = trial.current();
+            o4Hevc.setBootstrapEnabled(false);
+            if (!o4Hevc.replaceConfiguration(c.config())) return false;
+            configSource = label(c);
+            listener.videoReset();
+            bootstrapEnabled = true;
+            o4Hevc.setBootstrapEnabled(true);
+            bootstrapStatus = "Menyesuaikan gambar · " + configSource;
+            listener.log("Video O4 disusun ulang (" + why + ") · " + configSource);
+            return true;
+        }
+        if (step == O4ConfigTrial.Step.GIVE_UP) {
+            autoGdr.onBootstrapFailed();
+            applyBootstrap(false, false);
+            bootstrapStatus = "Menunggu gambar utuh dari Neo · bila lama, matikan-nyalakan Neo";
+            listener.log("Tidak ada konfigurasi yang cocok (" + why + ") · menunggu keyframe asli");
+        }
+        return false;
     }
 
     public String configSource() { return configSource; }
@@ -249,7 +298,8 @@ public final class RcN3UsbProbe {
     }
 
     public void displayState(boolean live) {
-        if (o4Mode && running) requests.display(live, NeoClient.now());
+        // Gambar tanpa keyframe bisa saja rusak, jadi belum dihitung sehat: permintaan keyframe tetap jalan (terbatas).
+        if (o4Mode && running) requests.display(live && hasKeyframe(), NeoClient.now());
     }
 
     public synchronized void setO4Mode(boolean enabled) {
@@ -317,6 +367,9 @@ public final class RcN3UsbProbe {
 
     public void bootstrapFailed(String message) {
         if (!o4Mode || !running || !bootstrapEnabled || hasKeyframe()) return;
+        synchronized (o4Protocol) {
+            if (apply(trial.decoderFailed(), message)) return;
+        }
         autoGdr.onBootstrapFailed();
         applyBootstrap(false, false);
         bootstrapStatus = "GDR gagal · " + message;
@@ -328,7 +381,7 @@ public final class RcN3UsbProbe {
                 + " resyncBytes=" + o4Protocol.resyncBytes + " liveVPS/SPS/PPS="
                 + o4Assembler.vpsCount + "/" + o4Assembler.spsCount + "/" + o4Assembler.ppsCount
                 + " cfgSource=" + configSource + " softwareGDR=" + softwareBootstrap
-                + " " + autoGdr.summary()
+                + " " + autoGdr.summary() + " " + trial.summary()
                 + " " + bootstrapStatus + " · " + requests.summary();
     }
 
@@ -348,6 +401,8 @@ public final class RcN3UsbProbe {
             o4Protocol.reset();
             requests.reset();
             autoGdr.resetSession();
+            trial.restart();
+            lastPictureCheck = 0;
             idrRequestsSent = idrTxErrors = 0;
             o4VideoBytes = o4VideoPackets = o4FirstVideoAt = o4LastVideoAt = 0;
             rateWindowAt = rateWindowBytes = 0;
@@ -453,7 +508,7 @@ public final class RcN3UsbProbe {
 
     private synchronized boolean isAlreadyReadingSameAccessory(UsbAccessory acc) {
         if (!running || activePfd == null || acc == null) return false;
-        String key = describeAccessory(acc);
+        String key = accessoryKey(acc);
         return key.equals(activeAccessoryKey) && (NeoClient.now() - lastOpenedAt < 4000 || o4VideoPackets > 0 || analyzer.chunks() > 0);
     }
 
@@ -542,7 +597,7 @@ public final class RcN3UsbProbe {
         stopInternal();
         if (o4Mode) snapshotO4IfPopulated();
         accessoryMeta = describeAccessory(acc);
-        activeAccessoryKey = accessoryMeta;
+        activeAccessoryKey = accessoryKey(acc);
         lastOpenedAt = NeoClient.now();
         lastError = "";
         analyzer.reset();
@@ -713,8 +768,17 @@ public final class RcN3UsbProbe {
         return (s == null || s.isEmpty()) ? "-" : s;
     }
 
+    /** Tanpa nomor seri, karena nilainya baru terbaca setelah izin diberikan. */
+    private static String accessoryKey(UsbAccessory acc) {
+        return acc.getManufacturer() + "/" + acc.getModel() + "/" + acc.getVersion();
+    }
+
     private static String describeAccessory(UsbAccessory acc) {
-        int serialLen = acc.getSerial() == null ? 0 : acc.getSerial().length();
+        // Android 10+ melempar SecurityException bila nomor seri dibaca sebelum izin USB diberikan. Dulu galat itu
+        // membatalkan permintaan izinnya sendiri, sehingga kabel harus dicabut dan dicolok ulang.
+        int serialLen;
+        try { serialLen = acc.getSerial() == null ? 0 : acc.getSerial().length(); }
+        catch (SecurityException notYetPermitted) { serialLen = -1; }
         return String.format(Locale.ROOT, "mfg=%s model=%s desc=%s ver=%s serialLen=%d",
                 safeStr(acc.getManufacturer()), safeStr(acc.getModel()),
                 safeStr(acc.getDescription()), safeStr(acc.getVersion()), serialLen);

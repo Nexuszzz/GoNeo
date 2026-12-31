@@ -18,6 +18,18 @@ public class TelloApplication extends Application {
     public ControlSession session;
     /** Status VGPS / RTH penerbangan Tello; hidup mengikuti sesi, bukan satu Activity. */
     public final id.naufal.tellotouch.core.VgpsSession vgps = new id.naufal.tellotouch.core.VgpsSession();
+    private id.skom.siaran.Siaran siaran;
+    /** Siaran online satu arah; dipakai bersama layar terbang dan layar misi. Panggil dari thread utama. */
+    public id.skom.siaran.Siaran siaran() {
+        if (siaran == null) siaran = new id.skom.siaran.Siaran(this, pesan -> android.util.Log.i("SIARAN", pesan));
+        return siaran;
+    }
+    private id.naufal.tellotouch.kopilot.Asisten asisten;
+    /** Kopilot bersuara; dipakai bersama layar terbang dan layar misi. Panggil dari thread utama. */
+    public id.naufal.tellotouch.kopilot.Asisten asisten() { if (asisten == null) asisten = new id.naufal.tellotouch.kopilot.Asisten(this); return asisten; }
+    public void tutupAsisten() { if (asisten != null) { asisten.close(); asisten = null; } }
+    /** True selama layar misi di depan: ia yang mengirim gambar dan telemetri ke siaran. */
+    public boolean misiDiDepan;
 
     /** Memeriksa apakah proses yang sedang berjalan adalah proses khusus DJI Tello (:tello). */
     public static boolean isTelloProcess(String processName) {

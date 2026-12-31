@@ -51,11 +51,19 @@ final class CameraTools implements AutoCloseable {
     void frame(Surface surface,int w,int h,long now,int queued){
         frameAt=now;media.frame(surface,w,h,now,0,queued);
     }
+    private boolean following,aiBefore;
+    /** Follow-me: AI on and faster while it lasts. The person alarm stays quiet, somebody is always in view then. */
+    void following(boolean yes){
+        if(following==yes)return;following=yes;
+        if(yes){aiBefore=people.enabled();people.enable(true);sound.audible(false);}
+        people.fast(yes);
+        if(!yes&&!aiBefore&&!media.needsAi())people.enable(false);
+    }
     boolean isCapturing(){return media.recording()||media.photoBusy();}
     void publish(JSONObject state,boolean live,boolean focused) throws JSONException {
         long now=SystemClock.elapsedRealtime();
         boolean fresh=live&&focused&&people.enabled()&&latest!=null&&latest.fresh(now);
-        sound.audible(PersonAlertPolicy.audible(audible,live&&focused,people.enabled(),frameAt,latest,now));
+        sound.audible(!following&&PersonAlertPolicy.audible(audible,live&&focused,people.enabled(),frameAt,latest,now));
         media.tick(frameAt);
         if(media.recording()&&media.needsAi()&&!people.enabled())media.stop("Deteksi AI terhenti");
         state.put("peopleCount",fresh?latest.boxes.size():-1).put("sound",audible).put("boxes",boxes)

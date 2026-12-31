@@ -40,6 +40,8 @@ public final class FlightService extends Service {
     public final ScanLink scan = new ScanLink();
     private TelloClient client;
     private Network network;
+    /** Wi-Fi drone yang sedang dipakai, atau null. */
+    Network network() { return network; }
     private int missionToken;
     private boolean foreground, noticeFlight, takingPhoto, settling, manualPoseUnknown;
     private int photoSchedule;

@@ -26,3 +26,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 AI: EfficientDet-Lite0 UINT8 model and LiteRT1.4.2 runtime, Google/TensorFlow contributors, Apache-2.0. Notices and license in person-licenses/.
+
+Online broadcast (module "siaran"):
+LiveKit Android SDK 2.23.5, LiveKit Inc., Apache License 2.0. https://github.com/livekit/client-sdk-android
+WebRTC (io.github.webrtc-sdk 137), The WebRTC project authors, BSD 3-Clause License. https://webrtc.org
+OkHttp 4.12.0, Square Inc., Apache License 2.0. ZXing core 3.5.3, ZXing authors, Apache License 2.0.
+Full Apache 2.0 text: person-licenses/Apache-2.0.txt.

@@ -23,6 +23,8 @@ public final class MainActivity extends Activity {
     private static final long IN_FLIGHT_FOCUS_GRACE_MS = 1500;
 
     private CameraTools camera;
+    private final id.zekken.moontopia.media.SurfaceFrames siaranFrames = new id.zekken.moontopia.media.SurfaceFrames();
+    private final id.zekken.moontopia.media.SurfaceFrames checkFrames = new id.zekken.moontopia.media.SurfaceFrames();
     private boolean details, wasEnabled;
     private volatile long bridgeStarted, bridgeToken, blockedRefresh, lastHeartbeat, heartbeatMax, heartbeatGaps, reportAt, inputLagMax;
     private volatile int staleActions;
@@ -82,6 +84,7 @@ public final class MainActivity extends Activity {
     private final ServiceConnection connection = new ServiceConnection() {
         public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((ControlService.LocalBinder) binder).service();
+            siapkanSuara(service);
             service.decoderUiListener = new ControlService.DecoderUiListener() {
                 public void format(int width, int height) {
                     main.post(() -> {
@@ -142,7 +145,9 @@ public final class MainActivity extends Activity {
             public void state(String value) { aiStatus = value; }
             public void result(id.zekken.moontopia.ai.PeopleResult result) {
                 if (camera != null) camera.result(result);
-                if (peopleOverlay != null) peopleOverlay.result(result);
+                ControlService s = service;
+                if (s != null) s.orangTerlihat(result);
+                if (peopleOverlay != null) { peopleOverlay.target(sasaran(s)); peopleOverlay.result(result); }
             }
         });
         camera = new CameraTools(this, people);
@@ -203,6 +208,8 @@ public final class MainActivity extends Activity {
                         fpsAt = frameNow;
                         fpsFrames = 0;
                     }
+                    checkO4Picture();
+                    kirimGambarSiaran(dec);
                     // Keep UI main thread ultra-light when AI and recording are idle!
                     if (people.enabled() || camera.isCapturing()) {
                         ControlService s = service;
@@ -298,6 +305,38 @@ public final class MainActivity extends Activity {
         }
     };
 
+    /** Memeriksa contoh kecil gambar RC-N3 selama belum ada keyframe, supaya gambar rusak diperbaiki otomatis. */
+    private void checkO4Picture() {
+        ControlService s = service;
+        if (s == null || !s.o4Mode || s.rcn3 == null || !resumed || !s.rcn3.needsPictureCheck(nowMs())) return;
+        int generation = textureGeneration;
+        checkFrames.request(videoSurface, 64, 36, (image, error) -> {
+            if (image == null) return;
+            int[] pixels = new int[64 * 36];
+            image.getPixels(pixels, 0, 64, 0, 0, 64, 36);
+            checkFrames.release(image);
+            ControlService current = service;
+            if (generation == textureGeneration && current != null && current.rcn3 != null) {
+                current.rcn3.pictureChecked(id.zekken.moontopia.core.PictureHealth.blank(pixels, 64), nowMs());
+            }
+        });
+    }
+
+    /** Menyalin gambar yang sedang tampil untuk penonton; dilewati bila siaran mati atau salinan sebelumnya belum selesai. */
+    private void kirimGambarSiaran(HevcDecoder dec) {
+        ControlService s = service;
+        if (s == null || s.demo || s.siaran == null || !resumed) return;
+        if (!s.siaran.butuhGambar(people.enabled() || camera.isCapturing())) return;
+        int[] ukuran = s.siaran.ukuran(dec.width, dec.height);
+        if (ukuran[0] == 0) return;
+        siaranFrames.request(videoSurface, ukuran[0], ukuran[1], (gambar, error) -> {
+            if (gambar == null) return;
+            ControlService aktif = service;
+            if (aktif == null || aktif.siaran == null) siaranFrames.release(gambar);
+            else aktif.siaran.gambar(gambar, () -> siaranFrames.release(gambar));
+        });
+    }
+
     private void syncTextureGeneration() {
         HevcDecoder dec = activeDecoder();
         if (dec == null) return;
@@ -358,6 +397,11 @@ public final class MainActivity extends Activity {
                 windowFocused = focused;
                 people.active(live && focused);
                 camera.publish(state, live, focused);
+                s.siaranVideo = live;
+                s.siaranFps = Math.max(0, Math.round(presentedFps));
+                s.siaranOrang = state.optInt("peopleCount", -1);
+                state.put("siaran", s.siaran.status(details));
+                if (suara != null) state.put("suara", suara.status());
                 boolean enabled = !o4 && s.neo.input.enabled();
                 if (enabled != wasEnabled) {
                     if (!enabled && !s.demo && !o4) {
@@ -521,7 +565,7 @@ public final class MainActivity extends Activity {
                 try {
                     ControlService s = service;
                     if (s == null || !resumed) return;
-                    boolean discrete = action.equals("arm") || action.equals("takeoff") || action.equals("land") || action.equals("forceLand");
+                    boolean discrete = action.equals("arm") || action.equals("takeoff") || action.equals("land") || action.equals("forceLand") || action.equals("rth") || action.equals("ikuti");
                     long wait = nowMs() - receivedAt;
                     if (discrete && (receivedEpoch != focusEpoch || !hasWindowFocus() || wait > id.zekken.moontopia.core.FlightInput.INPUT_TTL_MS)) {
                         staleActions++;
@@ -573,6 +617,21 @@ public final class MainActivity extends Activity {
                         case "rcn3AutoGdr": if (s.rcn3 != null) s.rcn3.setAutoGdrEnabled(p.optBoolean("enabled", true)); break;
                         case "rcn3Bootstrap": if (s.rcn3 != null) s.rcn3.setBootstrapEnabled(p.optBoolean("enabled", false)); break;
                         case "rcn3Stop": if (s.rcn3 != null) s.rcn3.stop("Dihentikan pengguna"); break;
+                        case "rth": if (suara != null) suara.rthDitekan(); break;
+                        case "ikuti": if (suara != null) suara.ikutiDitekan(); break;
+                        case "rthNaik": s.aturRth(p.optInt("value", 0)); break;
+                        case "ikutiJarak": s.aturJarakIkuti(p.optDouble("value", 3.5)); break;
+                        case "suruh": if (suara != null) suara.suruhDitekan(); break;
+                        case "tanya": if (suara != null) suara.tanyaDitekan(); break;
+                        case "kopilot": if (suara != null) suara.kopilotDitekan(); break;
+                        case "laporan": if (suara != null) suara.laporanDitekan(); break;
+                        case "pasangSuara": if (suara != null) suara.pasangSuara(); break;
+                        case "siaranMulai":
+                            if (s.siaran.diatur()) s.siaran.mulai(); else aturSiaran(s);
+                            break;
+                        case "siaranStop": s.siaran.berhenti("dihentikan pilot"); break;
+                        case "siaranAtur": aturSiaran(s); break;
+                        case "siaranBagikan": bagikanSiaran(s); break;
                         case "export": export(); break;
                         case "guide": showGuide(); break;
                         case "hub":
@@ -582,6 +641,7 @@ public final class MainActivity extends Activity {
                             }
                             camera.pause();
                             people.enable(false);
+                            s.siaran.berhenti("kembali ke Hub");
                             if (s.rcn3 != null && s.rcn3.active()) s.rcn3.stop("Kembali ke Hub SKOM DRONE");
                             s.disconnect();
                             Intent hub = new Intent("id.skom.drone.OPEN_HUB").setPackage(getPackageName())
@@ -635,6 +695,7 @@ public final class MainActivity extends Activity {
             camera.notifyUser(grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED
                     ? "Izin diberikan, tekan Foto atau Rekam lagi" : "Izin simpan belum diberikan");
         }
+        if (suara != null) suara.hasilIzin(request, grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED);
         if (request == PERMISSIONS) {
             boolean ok = grants.length > 0;
             for (int grant : grants) ok &= grant == PackageManager.PERMISSION_GRANTED;
@@ -669,6 +730,76 @@ public final class MainActivity extends Activity {
                     clipboard.setPrimaryClip(ClipData.newPlainText("Sandi Wi-Fi Neo", s.password));
                 })
                 .setNegativeButton("Tutup", null).show();
+    }
+
+    /** Kotak orang yang sedang diikuti, atau null. */
+    private static float[] sasaran(ControlService s) {
+        id.naufal.tellotouch.ai.PersonBox p = s == null || !s.gerak.mengikuti() ? null : s.gerak.ikut().target(nowMs());
+        return p == null ? null : new float[]{p.left(), p.top(), p.right(), p.bottom()};
+    }
+
+    /** Kopilot, Tanya, dan Suruh; otaknya dipakai bersama layar Tello. */
+    private id.zekken.moontopia.suara.SuaraNeo suara;
+    private void siapkanSuara(ControlService s) {
+        if (suara != null) suara.close();
+        s.layarOrang = new ControlService.LayarOrang() {
+            public boolean adaGambar() { HevcDecoder d = s.decoder; return resumed && d != null && d.lastFrame > 0 && nowMs() - d.lastFrame < 1500 && textureUpdatesCurrent > 0; }
+            public void rapat(boolean ya) { if (camera != null) camera.following(ya); if (!ya && peopleOverlay != null) peopleOverlay.target(null); }
+        };
+        suara = new id.zekken.moontopia.suara.SuaraNeo(this, s, new id.zekken.moontopia.suara.SuaraNeo.Layar() {
+            public Surface gambar() { HevcDecoder d = s.decoder; return !s.demo && d != null && d.lastFrame > 0 && nowMs() - d.lastFrame < 1500 && videoSurface != null && videoSurface.isValid() ? videoSurface : null; }
+            public int lebar() { return s.decoder == null ? 0 : s.decoder.width; }
+            public int tinggi() { return s.decoder == null ? 0 : s.decoder.height; }
+            public boolean tampil() { return resumed; }
+            public void kabar(String isi) { camera.notifyUser(isi); }
+            public void foto() { HevcDecoder d = s.decoder; camera.action("photo", new JSONObject(), videoSurface, d == null ? 0 : d.width, d == null ? 0 : d.height, gambar() != null, false, s.neo::requestVideoKeyframe); }
+        });
+    }
+
+    /** Dialog dan layar bagikan mengambil fokus, lalu kontrol terkunci. Karena itu hanya boleh saat di darat. */
+    private boolean tahanSaatTerbang(ControlService s) {
+        if (!s.inFlight() && !s.neo.input.enabled()) return false;
+        camera.notifyUser("Mendarat dan kunci kontrol dulu");
+        return true;
+    }
+
+    private void aturSiaran(ControlService s) {
+        if (tahanSaatTerbang(s)) return;
+        android.widget.EditText alamat = new android.widget.EditText(this), kunci = new android.widget.EditText(this);
+        alamat.setHint("https://siaran.contoh.com");
+        alamat.setText(s.siaran.alamat());
+        alamat.setSingleLine(true);
+        alamat.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        kunci.setHint(s.siaran.diatur() ? "Kosongkan bila tidak diganti" : "Minimal 12 karakter");
+        kunci.setSingleLine(true);
+        kunci.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        android.widget.LinearLayout isi = new android.widget.LinearLayout(this);
+        isi.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int tepi = Math.round(20 * getResources().getDisplayMetrics().density);
+        isi.setPadding(tepi, tepi / 2, tepi, 0);
+        for (Object[] baris : new Object[][]{{"Alamat halaman siaran", alamat}, {"Kunci pilot", kunci}}) {
+            android.widget.TextView label = new android.widget.TextView(this);
+            label.setText((String) baris[0]);
+            isi.addView(label);
+            isi.addView((View) baris[1]);
+        }
+        android.widget.ScrollView gulir = new android.widget.ScrollView(this);
+        gulir.addView(isi);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Server siaran").setView(gulir)
+                .setPositiveButton("Simpan", null).setNegativeButton("Batal", null).show();
+        // Dialog tetap terbuka bila isian salah, jadi yang sudah diketik tidak hilang.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String galat = s.siaran.atur(alamat.getText().toString(), kunci.getText().toString());
+            if (galat != null) { (galat.startsWith("Kunci") ? kunci : alamat).setError(galat); return; }
+            dialog.dismiss();
+            camera.notifyUser("Server siaran tersimpan");
+        });
+    }
+
+    private void bagikanSiaran(ControlService s) {
+        String teks = s.siaran.teksBagikan();
+        if (teks == null || tahanSaatTerbang(s)) return;
+        startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, teks), "Bagikan link siaran"));
     }
 
     private void showGuide() {
@@ -728,6 +859,7 @@ public final class MainActivity extends Activity {
         fpsFrames = 0;
         hideBars();
         if (web != null) web.onResume();
+        if (suara != null) suara.tampilLagi();
         ControlService s = service;
         if (s != null) {
             bindVideoSurfaceToService(s);
@@ -746,6 +878,7 @@ public final class MainActivity extends Activity {
         bridgeStarted = 0;
         lastHeartbeat = 0;
         camera.pause();
+        if (suara != null) suara.diam();
         recovery.reset();
         ControlService s = service;
         if (s != null) s.uiForeground(false);
@@ -858,15 +991,19 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        if (suara != null) { suara.close(); suara = null; }
         if (tone != null) { try { tone.release(); } catch (Exception ignored) {} tone = null; }
         ControlService s = service;
         if (s != null) {
             s.videoListener = null;
             s.decoderUiListener = null;
+            s.layarOrang = null;
             s.setDisplayActive(false);
         }
         if (bound) unbindService(connection);
         if (camera != null) camera.close();
+        siaranFrames.close();
+        checkFrames.close();
         if (people != null) people.close();
         if (web != null) { web.removeJavascriptInterface("NeoNative"); web.destroy(); }
         super.onDestroy();

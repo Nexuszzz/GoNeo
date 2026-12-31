@@ -6,7 +6,11 @@ android {
     defaultConfig {
         minSdk 26
         consumerProguardFiles 'consumer-rules.pro'
+        testInstrumentationRunner 'id.zekken.moontopia.O4RecoveryInstrumentation'
     }
+    testOptions { unitTests.returnDefaultValues = true }
+    // Lapangan ikuti orang dipakai bersama tes Tello.
+    sourceSets { test.java.srcDirs += '../tello/src/uji/java' }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -14,6 +18,11 @@ android {
 }
 
 dependencies {
+    implementation project(':siaran')
+    // Otak suara (Suruh, Tanya, kopilot) dan perhitungan posisi dipakai bersama Tello; sesi terbangnya tetap terpisah per proses.
+    implementation project(':tello')
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
     implementation('com.google.ai.edge.litert:litert:1.4.2') { transitive = false }
     implementation 'com.google.ai.edge.litert:litert-api:1.4.2'
 }

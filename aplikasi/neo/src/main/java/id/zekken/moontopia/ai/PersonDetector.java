@@ -30,7 +30,7 @@ import org.tensorflow.lite.Interpreter;
 public final class PersonDetector implements AutoCloseable {
     public static final String ASSET = "person_efficientdet_lite0_int8.tflite";
     public static final int SIZE = 320;
-    public static final float THRESHOLD = .52f;
+    public static final float THRESHOLD = .52f, FAINT = .3f;
     private final Interpreter interpreter;
     private final Bitmap square = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
     private final Canvas canvas = new Canvas(square);
@@ -79,7 +79,10 @@ public final class PersonDetector implements AutoCloseable {
      * 2) Memanggil interpreter.runForMultipleInputsOutputs(),
      * 3) Memfilter hasil khusus kelas orang (COCO 0) dengan skor >= 0,52.
      */
-    public List<PersonBox> detect(Bitmap frame) {
+    public List<PersonBox> detect(Bitmap frame) { return detect(frame, THRESHOLD, false); }
+    /** Untuk ikuti orang: juga yang kurang yakin, lengkap dengan warna bajunya. */
+    public List<PersonBox> detectWithLook(Bitmap frame) { return detect(frame, FAINT, true); }
+    private List<PersonBox> detect(Bitmap frame, float threshold, boolean look) {
         PersonGeometry.Fit fit = PersonGeometry.fit(SIZE, SIZE, frame.getWidth(), frame.getHeight());
         canvas.drawColor(Color.BLACK);
         canvas.drawBitmap(frame, null, new RectF(fit.left, fit.top, fit.left + fit.width, fit.top + fit.height), paint);
@@ -91,8 +94,9 @@ public final class PersonDetector implements AutoCloseable {
         List<PersonBox> people = new ArrayList<>();
         int n = Float.isFinite(count[0]) ? Math.max(0, Math.min(boxes[0].length, (int) count[0])) : 0;
         for (int i = 0; i < n; i++) {
-            PersonBox person = PersonGeometry.person(boxes[0][i], classes[0][i], scores[0][i], THRESHOLD, fit, SIZE);
-            if (person != null) people.add(person);
+            PersonBox person = PersonGeometry.person(boxes[0][i], classes[0][i], scores[0][i], threshold, fit, SIZE);
+            if (person != null) people.add(!look ? person : new PersonBox(person.left, person.top, person.right, person.bottom, person.score, id.naufal.tellotouch.ai.CiriOrang.of(pixels, SIZE, SIZE,
+                    fit.left + person.left * fit.width, fit.top + person.top * fit.height, fit.left + person.right * fit.width, fit.top + person.bottom * fit.height)));
         }
         return people;
     }

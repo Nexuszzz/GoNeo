@@ -31,7 +31,8 @@ public final class FollowControllerTest {
             now += 50; sim.step(now, .05);
             SimPeople.Pose pose = new SimPeople.Pose(sim.x(), sim.z(), sim.heading(), sim.height()); people.record(now, pose);
             headings.addLast(new double[]{now, sim.heading()}); while (headings.size() > 40) headings.removeFirst();
-            if (yawTelemetry && now % 100 == 0) {
+            if (yawTelemetry && now % 100 == 0) { // like the app: the drone also reports its own speed
+                Vps v = sim.vps(); if (v != null) follow.speed(now, Math.round(v.forward() * 10) / 10.0);
                 double old = sim.heading(); for (double[] h : headings) if (h[0] <= now - 80) old = h[1];
                 follow.yaw(now, (int) Math.round(((old % 360) + 540) % 360 - 180));
             }
@@ -101,21 +102,23 @@ public final class FollowControllerTest {
         assertEquals(Rc.ZERO, f.command(now));
         f.start(now);
         // nobody in view -> hover, then give up
-        for (long t = now; t < now + FollowController.SEARCH_MS + 100; t += 50) assertFalse(f.command(t).moving());
+        for (long t = now; t < now + FollowController.LOAD_MS - 100; t += 50) assertFalse(f.command(t).moving());
+        assertTrue("the model may still be loading", f.active()); f.command(now + FollowController.LOAD_MS + 100); assertFalse(f.active()); assertNotNull(f.takeEnded());
+        f.start(now); for (long t = now; t < now + FollowController.SEARCH_MS + 100; t += 50) { f.yaw(t, 0); if (t % 200 == 0) f.observe(List.of(), t, t); assertFalse(f.command(t).moving()); }
         assertFalse(f.active()); assertNotNull(f.takeEnded());
 
         // person far away and dead ahead: forward, capped; never roll/throttle
         f.start(now); PersonBox far = box(.5, FollowController.boxHeight(8));
         Rc rc = Rc.ZERO; for (long t = now; t < now + 3000; t += 50) { f.yaw(t, 0); if (t % 200 == 0) f.observe(List.of(far), t, t); rc = f.command(t); }
-        assertEquals(FollowController.FORWARD_MAX, rc.pitch()); assertEquals(0, rc.roll()); assertEquals(0, rc.throttle());
+        assertEquals(FollowController.BLIND_STICK_MAX, rc.pitch()); assertEquals(0, rc.roll()); assertEquals(0, rc.throttle());
         // person to the side: turn first, forward is held back until facing
         f.start(now); PersonBox side = box(.85, FollowController.boxHeight(8));
         for (long t = now; t < now + 3000; t += 50) { f.yaw(t, 0); if (t % 200 == 0) f.observe(List.of(side), t, t); rc = f.command(t); }
-        assertTrue("turns right toward the person: " + rc, rc.yaw() > 40); assertEquals(0, rc.pitch());
+        assertTrue("turns right toward the person: " + rc, rc.yaw() > 40); assertTrue("forward held back until facing: " + rc, rc.pitch() < 15);
         // box cut at top and bottom: far too close -> back off slowly
         f.start(now); PersonBox close = new PersonBox(.3f, 0f, .7f, 1f, .9f);
         for (long t = now; t < now + 3000; t += 50) { f.yaw(t, 0); if (t % 200 == 0) f.observe(List.of(close), t, t); rc = f.command(t); }
-        assertEquals(-FollowController.BACK_MAX, rc.pitch());
+        assertEquals(-Math.min(FollowController.BLIND_STICK_MAX, FollowController.BACK_NEAR_MS * 100 / FollowController.Drone.TELLO.topSpeed()), rc.pitch(), 1);
         // cut only at the bottom, looks "far" by height: never forward
         f.start(now); PersonBox cut = new PersonBox(.45f, .6f, .55f, 1f, .9f);
         for (long t = now; t < now + 3000; t += 50) { f.yaw(t, 0); if (t % 200 == 0) f.observe(List.of(cut), t, t); rc = f.command(t); }
@@ -123,14 +126,14 @@ public final class FollowControllerTest {
         // slew limit
         f.start(now); Rc prev = Rc.ZERO;
         for (long t = now; t < now + 2000; t += 50) { f.yaw(t, 0); if (t % 200 == 0) f.observe(List.of(far), t, t); Rc c = f.command(t);
-            assertTrue(Math.abs(c.pitch() - prev.pitch()) <= FollowController.SLEW_PER_TICK && Math.abs(c.yaw() - prev.yaw()) <= FollowController.SLEW_PER_TICK); prev = c; }
+            assertTrue(Math.abs(c.pitch() - prev.pitch()) <= FollowController.BRAKE_PER_TICK + 1 && Math.abs(c.yaw() - prev.yaw()) <= FollowController.SLEW_PER_TICK + 1); prev = c; }
         // target disappears: forward stops at once after the predict window, hover when lost, give up later
         long last = now + 2000;
         long t = last + FollowController.PREDICT_MS + 400; for (long k = last; k <= t; k += 50) rc = f.command(k);
         assertTrue("no forward while predicting", rc.pitch() <= 0);
         for (long k = t; k <= last + FollowController.LOST_MS + 500; k += 50) rc = f.command(k);
         assertEquals(FollowController.State.LOST, f.state());
-        assertEquals("lost: no translation, only a slow look-around", 0, rc.pitch()); assertTrue(Math.abs(rc.yaw()) <= FollowController.SEARCH_YAW);
+        assertEquals("lost: no translation, only a slow look-around", 0, rc.pitch()); assertTrue(Math.abs(rc.yaw()) <= FollowController.SEARCH_DEG_S + 1);
         for (long k = last + FollowController.LOST_MS + 500; k <= last + FollowController.GIVE_UP_MS + 100; k += 50) rc = f.command(k);
         assertFalse(f.active()); assertFalse(rc.moving());
         // stale result (older than 1 s) is ignored

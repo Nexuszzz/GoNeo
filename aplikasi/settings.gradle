@@ -10,7 +10,12 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Hanya untuk audioswitch, dependensi bawaan LiveKit.
+        maven {
+            url 'https://jitpack.io'
+            content { includeGroup 'com.github.davidliu' }
+        }
     }
 }
-rootProject.name = 'SkomDroneHub'
-include ':app', ':tello', ':neo'
+rootProject.name = 'SkomDroneSiaran'
+include ':app', ':tello', ':neo', ':siaran'

@@ -89,9 +89,9 @@ public final class PeoplePipeline implements AutoCloseable {
         worker.execute(() -> {
             PeopleResult result = null; Throwable failure = null;
             try {
-                List<PersonBox> boxes = detector.detect(image);
+                List<PersonBox> boxes = detector.detectWithLook(image);
                 inferenceMs=SystemClock.elapsedRealtime()-began;
-                result = new PeopleResult(boxes, frameAt, inferenceMs);
+                result = PeopleResult.of(boxes, PersonDetector.THRESHOLD, frameAt, inferenceMs);
             } catch (Exception | LinkageError e) { failure = e; }
             final PeopleResult value = result; final Throwable error = failure;
             main.post(() -> {

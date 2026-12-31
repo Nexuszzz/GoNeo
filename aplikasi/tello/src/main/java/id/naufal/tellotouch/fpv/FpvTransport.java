@@ -1,6 +1,8 @@
 package id.naufal.tellotouch.fpv;
 
 import android.net.Network;
+import id.naufal.tellotouch.core.MvoPosition;
+import id.naufal.tellotouch.core.Rc;
 import id.naufal.tellotouch.core.Telemetry;
 import id.naufal.tellotouch.core.Transport;
 import java.net.DatagramPacket;
@@ -10,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.util.Calendar;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 
 /**
  * Experimental low-level ("FPV") protocol transport. Same {@link Transport} contract as the SDK transport,
@@ -36,7 +39,10 @@ public final class FpvTransport implements Transport, id.naufal.tellotouch.video
     private volatile long stickAt;
     private volatile int bitrate;
     private volatile FlightData flight;
-    private volatile FpvLog.Mvo mvo; private volatile long mvoAt; private volatile double yawDeg = Double.NaN;
+    private volatile FpvLog.Mvo mvo;
+    private final LongSupplier clock; private final MvoPosition position = new MvoPosition();
+    /** How often a valid position came with the "vision" bit set and not set; see {@link #visionLost()}. */
+    private volatile int visionWith, visionWithout;
     private volatile int wifiStrength = -1;
     private volatile long lastPacketAt, lastKeyRequest;
     private final AtomicInteger keyRequests = new AtomicInteger(), crcErrors = new AtomicInteger();
@@ -44,25 +50,40 @@ public final class FpvTransport implements Transport, id.naufal.tellotouch.video
     public FpvTransport(Network network) { this(network, HOST, COMMAND_PORT, VIDEO_PORT); }
     /** Explicit endpoints for local tests; the flight UI uses the fixed Tello constructor. */
     public FpvTransport(Network network, String host, int commandPort, int videoPort) {
-        this.network = network; this.host = host; this.commandPort = commandPort; this.videoPort = videoPort;
+        this(network, host, commandPort, videoPort, android.os.SystemClock::elapsedRealtime);
+    }
+    public FpvTransport(Network network, String host, int commandPort, int videoPort, LongSupplier clock) {
+        this.network = network; this.host = host; this.commandPort = commandPort; this.videoPort = videoPort; this.clock = clock;
     }
     public int videoPort() { return videoPort; }
     public FlightData flight() { return flight; }
     public FpvLog.Mvo position() { return mvo; }
     /** VPS sample for VGPS/RTH: MVO position (x north, y east) + IMU yaw + height. Null until both arrived. */
     @Override public id.naufal.tellotouch.core.Vps vps() {
-        FpvLog.Mvo m = mvo; double yaw = yawDeg; FlightData d = flight;
-        if (m == null || Double.isNaN(yaw)) return null;
-        boolean valid = m.valid() && (d == null || d.visionOk());
-        return new id.naufal.tellotouch.core.Vps(m.x(), m.y(), m.vx(), m.vy(), yaw, d == null ? 0 : d.heightCm(), valid, mvoAt);
+        FlightData d = flight; return position.vps(d == null ? 0 : d.heightCm(), !visionLost());
     }
+    @Override public double errorM() { return position.errorM(); }
+    @Override public String problem() { return position.problem(); }
+    private volatile double[] heading = {0, 0};
+    /** Last heading from the drone's IMU: {time, degrees clockwise}; time 0 = none yet. */
+    public double[] heading() { return heading; }
+    private volatile double tilt = Double.NaN;
+    @Override public double tiltDeg() { return tilt; }
+    @Override public void hold(boolean value) { position.hold(value); }
+    /**
+     * The meaning of the "vision" bit in the flight message is not documented. It may only overrule the position's own
+     * validity flags after about 2 s in which valid positions nearly always came with the bit set; a wrong guess would
+     * otherwise block RTH forever.
+     */
+    public boolean visionLost() { FlightData d = flight; return d != null && !d.visionOk() && visionProven(); }
+    private boolean visionProven() { return visionWith >= 20 && visionWith > 4 * visionWithout; }
     public int wifiStrength() { return wifiStrength; }
     public boolean connected() { return connected; }
     public String diagnostics() {
         FlightData f = flight; FpvLog.Mvo m = mvo;
         return "protokol=FPV bitrate=" + bitrateLabel(bitrate) + " wifi=" + wifiStrength + " keyRequests=" + keyRequests + " crcErrors=" + crcErrors
-                + (f == null ? " flight=-" : " vps=" + (f.visionOk() ? "ok" : "hilang") + " angin=" + f.windWarning() + " imu=" + f.imuWarning() + " panas=" + f.temperatureHigh())
-                + (m == null ? " posisi=-" : String.format(java.util.Locale.US, " posisi=%.2f,%.2f,%.2f m", m.x(), m.y(), m.z()));
+                + (f == null ? " flight=-" : " vps=" + (visionLost() ? "hilang" : "ok") + (visionProven() ? "" : "?") + " angin=" + f.windWarning() + " imu=" + f.imuWarning() + " panas=" + f.temperatureHigh())
+                + (m == null ? " posisi=-" : String.format(java.util.Locale.US, " posisi=%.2f,%.2f,%.2f m sah=%s ", m.x(), m.y(), m.z(), m.valid()) + position.diagnostics());
     }
     public static String bitrateLabel(int rate) { return switch (rate) { case 1 -> "1 Mbps"; case 2 -> "1,5 Mbps"; case 3 -> "2 Mbps"; case 4 -> "3 Mbps"; case 5 -> "4 Mbps"; default -> "Auto"; }; }
 
@@ -126,7 +147,7 @@ public final class FpvTransport implements Transport, id.naufal.tellotouch.video
             switch (f.command()) {
                 case FpvPacket.FLIGHT_MSG -> {
                     FlightData d = FlightData.parse(f.payload());
-                    if (d != null) { flight = d; Listener l = listener; if (l != null) l.telemetry(new Telemetry(d.battery(), d.heightCm(), d.flightSeconds(), -1, android.os.SystemClock.elapsedRealtime())); }
+                    if (d != null) { flight = d; Listener l = listener; if (l != null) l.telemetry(new Telemetry(d.battery(), d.heightCm(), d.flightSeconds(), -1, clock.getAsLong())); }
                 }
                 case FpvPacket.WIFI_MSG -> { if (f.payload().length > 0) wifiStrength = f.payload()[0] & 0xff; }
                 case FpvPacket.LOG_HEADER -> {
@@ -134,8 +155,13 @@ public final class FpvTransport implements Transport, id.naufal.tellotouch.video
                 }
                 case FpvPacket.LOG_DATA -> {
                     FpvLog.Records r = FpvLog.parseAll(f.payload());
-                    if (r.imu() != null) yawDeg = r.imu().yawDeg();
-                    if (r.mvo() != null) { mvo = r.mvo(); mvoAt = android.os.SystemClock.elapsedRealtime(); }
+                    long now = clock.getAsLong();
+                    if (r.imu() != null) { position.yaw(r.imu().yawDeg(), now); heading = new double[]{now, r.imu().yawDeg()}; tilt = r.imu().tiltDeg(); }
+                    if (r.mvo() != null) {
+                        FpvLog.Mvo m = mvo = r.mvo(); FlightData d = flight;
+                        if (m.valid() && d != null) { if (d.visionOk()) visionWith++; else visionWithout++; }
+                        position.sample(m.x(), m.y(), m.vx(), m.vy(), m.valid(), now);
+                    }
                 }
                 default -> { }
             }
@@ -161,12 +187,13 @@ public final class FpvTransport implements Transport, id.naufal.tellotouch.video
             double r = clamp(Integer.parseInt(v[1])), p = clamp(Integer.parseInt(v[2])), t = clamp(Integer.parseInt(v[3])), y = clamp(Integer.parseInt(v[4]));
             boolean changed = r != roll || p != pitch || t != throttle || y != yaw || System.currentTimeMillis() - stickAt > STICK_HOLD_MS;
             roll = r; pitch = p; throttle = t; yaw = y; stickAt = System.currentTimeMillis();
+            position.stick(new Rc(Integer.parseInt(v[1]), Integer.parseInt(v[2]), Integer.parseInt(v[3]), Integer.parseInt(v[4])), clock.getAsLong());
             // 1.15.2: a new stick goes out now; the 20 Hz sender only repeats it (saves up to 50 ms per change).
             if (changed) raw(FpvPacket.stick(next(), r, p, t, y, Calendar.getInstance()));
             return;
         }
         switch (command) {
-            case "takeoff" -> { neutral(); raw(FpvPacket.takeoff(next())); }
+            case "takeoff" -> { neutral(); position.start(); raw(FpvPacket.takeoff(next())); }
             case "land" -> { neutral(); raw(FpvPacket.land(next())); }
             case "emergency" -> { neutral(); raw(FpvPacket.emergency()); }
             case "streamon" -> requestKeyframe();

@@ -1,0 +1,17 @@
+{
+  "name": "skom-siaran-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Halaman nonton ber-PIN dan pembuat token untuk siaran SKOM DRONE",
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "siapkan": "node siapkan.mjs",
+    "postinstall": "node siapkan.mjs",
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test tes/*.test.js"
+  },
+  "dependencies": {
+    "livekit-client": "2.26.3"
+  }
+}

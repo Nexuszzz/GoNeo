@@ -51,7 +51,9 @@ public final class MissionActivity extends Activity {
     /** Separate copier: live scan frames never compete with mission photos for the same PixelCopy slot. */
     private final SurfaceFrames scanCopies=new SurfaceFrames();
     private static final int TEMPLATE_STRAIGHT=3,TEMPLATE_SCAN=4,TEMPLATE_SQUARE=5;
-    private final Runnable scanPump=new Runnable(){public void run(){pumpScanFrame();main.postDelayed(this,40);}};
+    private final Runnable scanPump=new Runnable(){public void run(){pumpScanFrame();kirimKeSiaran();kopilotMisi();main.postDelayed(this,40);}};
+    /** Siaran online yang dimulai di layar terbang tetap jalan selama misi. Hanya membaca. */
+    private id.naufal.tellotouch.siaran.KirimSiaran siaran;private long siaranGambarPada,kopilotPada;
     private File pendingExport;
     private byte[] pendingPlan;
     private int renderedLog;
@@ -71,12 +73,12 @@ public final class MissionActivity extends Activity {
         @Override public void onServiceConnected(ComponentName name,IBinder binder){service=((FlightService.LocalBinder)binder).service();service.listener=MissionActivity.this::render;service.surface(surface);photoSource();route.plan(service.plan);flightRoute.plan(service.plan);satellite.plan(service.plan);flightSatellite.plan(service.plan);render();}
         @Override public void onServiceDisconnected(ComponentName name){service=null;render();}
     };
-    @Override public void onCreate(Bundle state){super.onCreate(state);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);satelliteState=new SatelliteState(this);imagery=new ImageryTiles();imagery.listen(this::updateSatelliteUi);locations=(LocationManager)getSystemService(LOCATION_SERVICE);manualPoints.add(new Mission.Point(0,0));buildUi();restoreMap();}
+    @Override public void onCreate(Bundle state){super.onCreate(state);siaran=new id.naufal.tellotouch.siaran.KirimSiaran(((id.naufal.tellotouch.TelloApplication)getApplication()).siaran());getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);satelliteState=new SatelliteState(this);imagery=new ImageryTiles();imagery.listen(this::updateSatelliteUi);locations=(LocationManager)getSystemService(LOCATION_SERVICE);manualPoints.add(new Mission.Point(0,0));buildUi();restoreMap();}
     @Override protected void onStart(){super.onStart();bound=bindService(new Intent(this,FlightService.class),binding,BIND_AUTO_CREATE);}
-    @Override protected void onResume(){super.onResume();resumed=true;photoSource();main.removeCallbacks(scanPump);main.post(scanPump);}
-    @Override protected void onPause(){resumed=false;main.removeCallbacks(scanPump);stopLocation();if(service!=null)service.background();copies.invalidate();scanCopies.invalidate();satelliteState.save();super.onPause();}
+    @Override protected void onResume(){super.onResume();resumed=true;((id.naufal.tellotouch.TelloApplication)getApplication()).misiDiDepan=true;photoSource();main.removeCallbacks(scanPump);main.post(scanPump);}
+    @Override protected void onPause(){resumed=false;((id.naufal.tellotouch.TelloApplication)getApplication()).asisten().diam();((id.naufal.tellotouch.TelloApplication)getApplication()).misiDiDepan=false;main.removeCallbacks(scanPump);stopLocation();if(service!=null)service.background();copies.invalidate();scanCopies.invalidate();satelliteState.save();super.onPause();}
     @Override protected void onStop(){if(service!=null){service.listener=null;service.photoSource=null;}if(bound){unbindService(binding);bound=false;}service=null;super.onStop();}
-    @Override protected void onDestroy(){stopLocation();imagery.close();copies.close();scanCopies.close();io.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){siaran.tutup();stopLocation();imagery.close();copies.close();scanCopies.close();io.shutdown();super.onDestroy();}
     @Override public void onConfigurationChanged(Configuration value){super.onConfigurationChanged(value);if(service!=null&&service.running)service.pause();copies.invalidate();buildUi();if(service!=null){route.plan(service.plan);flightRoute.plan(service.plan);satellite.plan(service.plan);flightSatellite.plan(service.plan);photoSource();render();}if(map!=null)cloud.data(map);}
     private int d(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable shape(int color,int radius){GradientDrawable b=new GradientDrawable();b.setColor(color);b.setCornerRadius(d(radius));return b;}
@@ -270,6 +272,26 @@ public final class MissionActivity extends Activity {
         if(TelloClient.now()-s.video.lastFrameAt()>500)return; // never resend a frozen picture
         int w=s.video.width(),h=s.video.height();float k=Math.min(1f,scan.mode().longSide/(float)Math.max(w,h));
         scanCopies.request(surface,Math.max(64,Math.round(w*k)),Math.max(64,Math.round(h*k)),(bitmap,error)->{if(bitmap!=null)scan.submit(bitmap,scanCopies::release);});
+    }
+    private void kirimKeSiaran(){
+        FlightService s=service;if(!resumed)return;long now=TelloClient.now();MissionVideo v=s==null||s.simulation?null:s.video;
+        boolean tampil=v!=null&&tab==1&&surface!=null&&surface.isValid()&&now-v.lastFrameAt()<1500;
+        if(tampil&&v.lastFrameAt()>siaranGambarPada){siaranGambarPada=v.lastFrameAt();siaran.gambar(surface,v.width(),v.height(),v.recordingRequested()||s.scan.sending());}
+        if(s==null||s.simulation)siaran.simulator(s==null?0:s.x,s==null?0:s.y,1.5,10);
+        siaran.data(()->{
+            Telemetry t=s==null?null:s.telemetry;boolean terbang=s!=null&&s.airborne;
+            return id.naufal.tellotouch.siaran.DataSiaran.buat(s==null||s.simulation?"demo":"tello",tampil,true,v==null?0:v.fps(),
+                t==null?null:new id.naufal.tellotouch.core.Telemetry(t.battery,t.heightCm,t.flightSeconds,t.tempHigh,t.receivedAt),now,id.naufal.tellotouch.core.Rc.ZERO,100,s!=null&&s.connected,
+                terbang?id.naufal.tellotouch.core.FlightPolicy.Phase.FLYING:id.naufal.tellotouch.core.FlightPolicy.Phase.GROUNDED,s!=null&&s.running?"Misi otomatis berjalan":null,-1);
+        });
+    }
+    /** Kopilot bersuara selama misi: baterai, sinyal, data putus, dan gambar berhenti. Misi punya pengatur pulang sendiri. */
+    private void kopilotMisi(){
+        FlightService s=service;long now=SystemClock.elapsedRealtime();if(!resumed||s==null||s.simulation||now-kopilotPada<200)return;kopilotPada=now;
+        Telemetry t=s.telemetry;boolean segar=s.connected&&t!=null&&t.fresh(TelloClient.now());MissionVideo v=s.video;long gambar=v==null||v.lastFrameAt()==0?-1:TelloClient.now()-v.lastFrameAt();
+        id.naufal.tellotouch.kopilot.Asisten asisten=((id.naufal.tellotouch.TelloApplication)getApplication()).asisten();
+        asisten.denyut(new id.naufal.tellotouch.kopilot.Kopilot.Kondisi(now,s.airborne?id.naufal.tellotouch.core.FlightPolicy.Phase.FLYING:id.naufal.tellotouch.core.FlightPolicy.Phase.GROUNDED,segar,t==null?0:t.battery,t==null?0:t.heightCm/100.0,t==null?0:t.flightSeconds,
+            false,false,false,Double.NaN,60,asisten.sinyal(s.network()),Double.NaN,Double.NaN,false,false,true,gambar));
     }
     private void resizeVideo(){if(preview==null||videoFrame.getWidth()==0)return;int w=service!=null&&service.video!=null?service.video.width():960,h=service!=null&&service.video!=null?service.video.height():720;float ratio=w/(float)h;int width=videoFrame.getWidth(),height=videoFrame.getHeight();if(width/(float)height>ratio)width=Math.round(height*ratio);else height=Math.round(width/ratio);FrameLayout.LayoutParams old=(FrameLayout.LayoutParams)preview.getLayoutParams();if(old.width!=width||old.height!=height)preview.setLayoutParams(new FrameLayout.LayoutParams(width,height,Gravity.CENTER));}
     /** Memperbarui seluruh teks status, posisi peta, telemetri, dan tombol dari FlightService. */

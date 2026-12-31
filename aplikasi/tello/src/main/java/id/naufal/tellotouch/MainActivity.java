@@ -58,7 +58,7 @@ public final class MainActivity extends Activity {
     /** Follow-me: fed by the person boxes (real AI or the simulated person) and yaw telemetry; driven by the 20 Hz loop. */
     private final id.naufal.tellotouch.core.FollowController follow = new id.naufal.tellotouch.core.FollowController();
     private final ControlSession.Autopilot followPilot = new ControlSession.Autopilot() {
-        public id.naufal.tellotouch.core.Rc command(long now) { return follow.command(now); }
+        public id.naufal.tellotouch.core.Rc command(long now) { feedFollow(now); return follow.command(now); }
         public void cancelled(String reason) { follow.stop(reason); if (reason != null) session.policy.message(reason); handler.post(() -> updateStatus()); }
     };
     private id.naufal.tellotouch.core.SimPeople simPeople; private boolean simPersonOn; private String followShown;
@@ -66,12 +66,21 @@ public final class MainActivity extends Activity {
     private VgpsSensors vgpsSensors; private boolean vgpsSensorsWanted, rthLand, simField; private int rthMinCm; private String vgpsShown;
     private Button rthButton, vgpsHome, vgpsGps, vgpsSync, vgpsMission, vgpsGeoMission, vgpsRthLand, vgpsRthHeight, vgpsSimField, vgpsMap;
     private TextView vgpsStatus; private LinearLayout vgpsSettings; private long vgpsSavedAt;
+    /** Siaran online satu arah: hanya membaca gambar dan angka yang sudah tampil. */
+    private id.skom.siaran.Siaran siaran; private id.naufal.tellotouch.siaran.PanelSiaran panelSiaran; private id.naufal.tellotouch.siaran.KirimSiaran kirimSiaran;
+    private Button stickResponse, siaranButton;
+    /** Kopilot bersuara: hanya membaca keadaan terbang, tidak bisa mengirim perintah. */
+    private id.naufal.tellotouch.kopilot.Asisten asisten; private LinearLayout kartuKopilot; private TextView statusKopilot, teksKopilot; private Button tombolKopilot, pasangSuara; private long kopilotPada;
     private static final int REQUEST_LOCATION = 42;
     private static final int[] RTH_HEIGHTS_CM = {0, 200, 300, 500};
     private id.naufal.tellotouch.voice.VoiceControl voice;
     /** User's mic choice; listening additionally requires the screen in the foreground. Off at every launch. */
     private boolean voiceWanted;
-    private static final int REQUEST_MIC = 41;
+    private static final int REQUEST_MIC = 41, REQUEST_TANYA = 43;
+    /** Tanya jawab: Gemini bila ada internet, model kamera di HP bila tidak. */
+    private id.naufal.tellotouch.kopilot.TanyaKopilot tanya; private Button tombolTanya;
+    /** Menyuruh drone dengan bicara (Gemini Live). Geraknya dibatasi di Pelaksana, bukan oleh AI. */
+    private id.naufal.tellotouch.suruh.SuruhDrone suruh; private Button tombolSuruh; private static final int REQUEST_SURUH = 44;
     private PersonSound personSound;
     private PeopleResult latestPeople;
     private boolean soundEnabled;
@@ -132,8 +141,9 @@ public final class MainActivity extends Activity {
             if (video != null && video.lastFrame() > lastTextureFrame) {
                 lastTextureFrame = video.lastFrame();
                 if (media != null) media.frame(surface, videoWidth, videoHeight, lastTextureFrame, video.fps(), video.queueLatencyMs());
+                kirimSiaran.gambar(surface, videoWidth, videoHeight, (people != null && people.enabled()) || (media != null && media.recording()));
             }
-            tickSimPerson(); tickFollow(); tickVgps(); tickRecordState();
+            tickSimPerson(); tickFollow(); tickVgps(); tickRecordState(); tickSiaran(); tickKopilot(); tickSuruh();
             flightView.postInvalidateOnAnimation();
             if (media != null) media.tick(lastTextureFrame);
             updatePersonSound();
@@ -163,11 +173,15 @@ public final class MainActivity extends Activity {
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         personSound = new PersonSound(this, message -> { if (media != null) media.message(message); });
         personSound.voice(PersonSound.Voice.read(getPreferences(MODE_PRIVATE).getString("person_sound_voice", PersonSound.Voice.HARI_IBU.name())));
-        session.telemetryTap(t -> { if (t.hasYaw()) follow.yaw(t.atMs(), t.yaw()); });
+        session.response(id.naufal.tellotouch.core.StickShaper.Response.read(getPreferences(MODE_PRIVATE).getString("stick_response", null)));
+        siaran = ((TelloApplication) getApplication()).siaran(); kirimSiaran = new id.naufal.tellotouch.siaran.KirimSiaran(siaran);
+        asisten = ((TelloApplication) getApplication()).asisten();
+        session.telemetryTap(t -> { if (t.hasYaw() && fpvHeading() == null) follow.yaw(t.atMs(), t.yaw()); });
         voice = new id.naufal.tellotouch.voice.VoiceControl(this, new id.naufal.tellotouch.voice.VoiceControl.Listener() {
             public void command(id.naufal.tellotouch.voice.VoiceCommand.Action action, String heard) { onVoice(action, heard); }
             public void status(String message) { session.policy.message(message); if (!voice.listening() && !voice.loading()) voiceWanted = false; updateMicButton(); updateStatus(); }
         });
+        asisten.mikrofon(bicara -> { if (voice != null) voice.quiet(bicara); if (suruh != null) suruh.hpBicara(bicara); });
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         buildUi();
@@ -182,7 +196,31 @@ public final class MainActivity extends Activity {
             public void result(PeopleResult result) {
                 if (simPersonOn) return; // the simulator shows its own person
                 latestPeople = result; flightView.people(result); if (media != null) media.people(result); updatePersonSound();
-                if (result != null) follow.observe(result.boxes(), result.frameAt(), SystemClock.elapsedRealtime());
+                if (result != null) follow.observe(result.boxes(), result.faint(), result.frameAt(), SystemClock.elapsedRealtime());
+            }
+        });
+        tanya = new id.naufal.tellotouch.kopilot.TanyaKopilot(this, asisten, new id.naufal.tellotouch.kopilot.TanyaKopilot.Layar() {
+            public Surface gambar() { return !session.simulator() && video != null && surface != null && surface.isValid() && lastTextureFrame > 0 && SystemClock.elapsedRealtime() - lastTextureFrame < 1500 ? surface : null; }
+            public int lebar() { return videoWidth; }
+            public int tinggi() { return videoHeight; }
+            public org.json.JSONObject data() throws org.json.JSONException { return dataTanya(); }
+            public void mikrofon(boolean dipakai) { if (voice == null || !voiceWanted) return; if (dipakai) voice.stop(); else if (resumed) voice.start(); updateMicButton(); }
+            public void berubah(id.naufal.tellotouch.kopilot.TanyaKopilot.Tahap t) {
+                boolean aktif = t != id.naufal.tellotouch.kopilot.TanyaKopilot.Tahap.DIAM; tombolTanya.setText(switch (t) { case DIAM -> "Tanya"; case MENDENGAR -> "Kirim"; case BERPIKIR -> "Batal"; }); tombolTanya.setSelected(aktif); tombolTanya.setTextColor(aktif ? Theme.AMBER : Theme.TEXT);
+                tombolTanya.setContentDescription(switch (t) { case DIAM -> "Tanya kopilot tentang yang terlihat di kamera"; case MENDENGAR -> "Kirim pertanyaan"; case BERPIKIR -> "Batalkan pertanyaan"; });
+            }
+        });
+        suruh = new id.naufal.tellotouch.suruh.SuruhDrone(this, new id.naufal.tellotouch.suruh.SuruhDrone.Layar() {
+            public id.naufal.tellotouch.suruh.Pelaksana.Kendali kendali() { return new KendaliSuruh(); }
+            public Surface gambar() { return !session.simulator() && video != null && surface != null && surface.isValid() && lastTextureFrame > 0 && SystemClock.elapsedRealtime() - lastTextureFrame < 1500 ? surface : null; }
+            public int lebar() { return videoWidth; }
+            public int tinggi() { return videoHeight; }
+            public void dengarStop(java.io.InputStream mikrofon) { if (voice == null) return; if (mikrofon != null) voice.listenForStop(mikrofon); else { voice.stop(); if (voiceWanted && resumed) voice.start(); } updateMicButton(); }
+            public boolean stopSiap() { return voice != null && voice.listening(); }
+            public void pesan(String isi) { session.policy.message(isi); updateStatus(); }
+            public void berubah(id.naufal.tellotouch.suruh.SuruhDrone.Tahap t) {
+                boolean aktif = t != id.naufal.tellotouch.suruh.SuruhDrone.Tahap.MATI; asisten.hanyaDarurat(aktif); tombolSuruh.setText(aktif ? "Tutup" : "Suruh"); tombolSuruh.setSelected(aktif); tombolSuruh.setTextColor(aktif ? Theme.LIME : Theme.TEXT);
+                tombolSuruh.setContentDescription(aktif ? "Tutup percakapan dengan drone" : "Suruh drone dengan bicara");
             }
         });
         media = new MediaController(this, people, message -> {
@@ -199,7 +237,7 @@ public final class MainActivity extends Activity {
         captureMode.setText("Format: "+media.mode().label);annotatedProfile.setText("Video AI: "+media.profile().label);
     }
     private void updatePersonSound() {
-        if (personSound != null) personSound.audible(PersonAlertPolicy.audible(soundEnabled, resumed && focused,
+        if (personSound != null) personSound.audible(PersonAlertPolicy.audible(soundEnabled && !follow.active(), resumed && focused,
                 people != null && people.enabled(), video == null ? 0 : video.lastFrame(), latestPeople, SystemClock.elapsedRealtime()));
     }
     private Button soundVoice; private android.media.MediaPlayer voicePreview;
@@ -453,6 +491,11 @@ public final class MainActivity extends Activity {
             mediaPanel.setVisibility(open ? View.VISIBLE : View.GONE);
             mediaMore.setContentDescription(open ? "Tutup pengaturan media" : "Buka format media dan hasil");
         });
+        siaranButton = tool(FpvButton.Icon.LIVE, "Siaran", "Buka siaran online", v -> {
+            closePanels(); settingsPanel.setVisibility(View.VISIBLE); menuButton.setContentDescription("Tutup menu penerbangan");
+            settingsPanel.post(() -> settingsPanel.scrollTo(0, panelSiaran.kartu().getTop()));
+        });
+        mediaQuick.addView(siaranButton, new LinearLayout.LayoutParams(dp(54), dp(49)));
         mediaQuick.addView(ai, new LinearLayout.LayoutParams(dp(54), dp(49)));
         mediaQuick.addView(sound, new LinearLayout.LayoutParams(dp(54), dp(49)));
         mediaQuick.addView(photo, new LinearLayout.LayoutParams(dp(48), dp(49)));
@@ -477,6 +520,9 @@ public final class MainActivity extends Activity {
         flightActions.addView(rthButton, rthParams); rthButton.setVisibility(View.GONE);
         mic = tool(FpvButton.Icon.MIC, "", "", v -> toggleVoice()); updateMicButton();
         LinearLayout.LayoutParams micParams = new LinearLayout.LayoutParams(dp(54), dp(49)); micParams.setMargins(dp(6), 0, 0, 0); flightActions.addView(mic, micParams);
+        tombolTanya = tool(FpvButton.Icon.ASK, "Tanya", "Tanya kopilot tentang yang terlihat di kamera", v -> tekanTanya());
+        LinearLayout.LayoutParams tanyaParams = new LinearLayout.LayoutParams(dp(54), dp(49)); tanyaParams.setMargins(dp(6), 0, 0, 0); flightActions.addView(tombolTanya, tanyaParams);
+        tombolSuruh = tool(FpvButton.Icon.VOICE, "Suruh", "Suruh drone dengan bicara", v -> tekanSuruh()); flightActions.addView(tombolSuruh, new LinearLayout.LayoutParams(tanyaParams));
         View divider = new View(this); divider.setBackgroundColor(Theme.LINE); LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(dp(1), dp(32)); dividerParams.setMargins(dp(12), 0, dp(12), 0); flightActions.addView(divider, dividerParams);
         flightActions.addView(emergencyButton, new LinearLayout.LayoutParams(dp(62), dp(49))); overlay(flightActions);
         note = label("", 9, Theme.TEXT, false); note.setSingleLine(true); note.setGravity(Gravity.CENTER);
@@ -499,6 +545,11 @@ public final class MainActivity extends Activity {
         normal = button("Normal · 40", Theme.KEY, Theme.TEXT, v -> presetSpeed(40)); weighted(speeds, normal, 48);
         custom = button("Custom · 60", Theme.KEY, Theme.TEXT, v -> editSpeed()); weighted(speeds, custom, 48);
         custom.setContentDescription("Atur kecepatan custom"); settingsContent.addView(speeds);
+        stickResponse = button(stickResponseLabel(), Theme.KEY, Theme.LIME, v -> cycleStickResponse());
+        stickResponse.setContentDescription("Ganti respons stik: Halus, Sedang, atau Langsung"); settingsContent.addView(stickResponse, new LinearLayout.LayoutParams(-1, dp(44)));
+        panelSiaran = new id.naufal.tellotouch.siaran.PanelSiaran(this, siaran, () -> session.policy.flightIntent(), pesan -> { session.policy.message(pesan); updateStatus(); });
+        LinearLayout.LayoutParams siaranParams = new LinearLayout.LayoutParams(-1, -2); siaranParams.setMargins(dp(3), dp(4), dp(3), dp(4)); settingsContent.addView(panelSiaran.kartu(), siaranParams);
+        overlay(panelSiaran.lencana()); buildKopilot(); settingsContent.addView(kartuKopilot, new LinearLayout.LayoutParams(siaranParams));
         speedEditor = linear(true); speedEditor.setVisibility(View.GONE);
         speedValue = label("", 13, Theme.LIME, true); speedValue.setGravity(Gravity.CENTER);
         speedEditor.addView(speedValue, new LinearLayout.LayoutParams(-1, dp(26)));
@@ -524,8 +575,8 @@ public final class MainActivity extends Activity {
         adjust.addView(increase, new LinearLayout.LayoutParams(stepParams));
         applySpeed = button("Terapkan", Theme.LIME, Theme.BG, v -> applyCustomSpeed()); weighted(adjust, applySpeed, 48);
         speedEditor.addView(adjust);
-        TextView speedHelp = label("RC 1–100 · semua arah, naik/turun dan putar.\nAngka ini bukan km/jam. Uji dari nilai kecil.", 10, Theme.MUTED, false);
-        speedEditor.addView(speedHelp, new LinearLayout.LayoutParams(-1, dp(38))); settingsContent.addView(speedEditor);
+        TextView speedHelp = label("RC 1–100 · semua arah, naik/turun dan putar.\nAngka ini bukan km/jam. Uji dari nilai kecil.\nRespons Halus: putar 70% dan naik/turun 80% dari angka ini.", 10, Theme.MUTED, false);
+        speedEditor.addView(speedHelp, new LinearLayout.LayoutParams(-1, dp(52))); settingsContent.addView(speedEditor);
         buildVgpsSettings(); settingsContent.addView(vgpsSettings);
         LinearLayout helpRow = linear(false);
         settingsHelp = button("Panduan", Theme.KEY, Theme.TEXT, v -> {
@@ -619,8 +670,16 @@ public final class MainActivity extends Activity {
         settingsHeading.setVisibility(menuVisibility); connectionSettings.setVisibility(menuVisibility); speedPresets.setVisibility(menuVisibility);
         if(previewSettings!=null)previewSettings.setVisibility(menuVisibility);
         if(vgpsSettings!=null)vgpsSettings.setVisibility(menuVisibility);
+        stickResponse.setVisibility(menuVisibility); panelSiaran.kartu().setVisibility(menuVisibility); kartuKopilot.setVisibility(menuVisibility);
         settingsHelp.setText(editing ? "Kembali" : "Panduan");
         settingsPanel.scrollTo(0, 0);
+    }
+    private String stickResponseLabel() { return "Respons stik: " + session.response().label + (session.response() == id.naufal.tellotouch.core.StickShaper.Response.LANGSUNG ? " (seperti versi lama)" : ""); }
+    private void cycleStickResponse() {
+        id.naufal.tellotouch.core.StickShaper.Response next = session.response().next(); session.response(next);
+        getPreferences(MODE_PRIVATE).edit().putString("stick_response", next.name()).apply(); stickResponse.setText(stickResponseLabel());
+        session.policy.message(switch (next) { case HALUS -> "Halus: gerak naik pelan-pelan dan berhenti lembut."; case SEDANG -> "Sedang: lebih cepat menjawab, tetap tidak menyentak."; case LANGSUNG -> "Langsung: tombol langsung ke kecepatan penuh. Gerak lebih kasar."; });
+        updateStatus();
     }
     private void updateSpeedDraft() {
         speedValue.setText("Custom RC " + draftSpeed);
@@ -647,6 +706,9 @@ public final class MainActivity extends Activity {
         int tabsWidth = Math.min(dp(460), Math.max(dp(220), tabsEnd - tabsStart)), tabsLeft = tabsStart + Math.max(0, (tabsEnd - tabsStart - tabsWidth) / 2);
         if (tabBar != null) place(tabBar, tabsWidth, dp(44), Gravity.TOP | Gravity.LEFT, tabsLeft, dp(8), 0, 0);
         place(mediaQuick, -2, dp(49), Gravity.TOP | Gravity.RIGHT, 0, dp(58), right, 0);
+        place(panelSiaran.lencana(), -2, dp(24), Gravity.TOP | Gravity.LEFT, left, dp(60), 0, 0);
+        // Kalimat kopilot: di tengah, di bawah status RTH, supaya terbaca walau sekitar berisik.
+        place(teksKopilot, -2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 0, dp(145), 0, 0);
         // Bottom: note line, then the action bar; the telemetry pill (FlightView) sits just above the bar.
         int barBottom = bottom + dp(29), barTop = h - barBottom - dp(49);
         place(flightActions, -2, dp(52), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, barBottom - dp(1));
@@ -678,7 +740,7 @@ public final class MainActivity extends Activity {
     }    private void updateStatus() {
         Telemetry t = session.policy.telemetry(); boolean fresh = session.policy.sdkReady() && t != null && t.fresh(SystemClock.elapsedRealtime());
         id.naufal.tellotouch.fpv.FlightData fd = fpvTransport == null ? null : fpvTransport.flight();
-        boolean vpsLost = fresh && fd != null && fd.flying() && !fd.visionOk();
+        boolean vpsLost = fresh && fd != null && fd.flying() && fpvTransport.visionLost();
         String online = fpvTransport != null ? (vpsLost ? "FPV · VPS hilang" : "Tello FPV") : "Tello Terhubung";
         String linkText = session.simulator() ? "Simulator" : fresh ? online : "Belum terhubung";
         int linkColor = session.simulator() ? Theme.ACCENT : fresh && !vpsLost ? Theme.GREEN : fresh ? Theme.AMBER : Theme.MUTED;
@@ -702,7 +764,7 @@ public final class MainActivity extends Activity {
         if (rthButton != null) {
             id.naufal.tellotouch.core.VgpsPilot pilot = vgps().pilot(); boolean running = vgps().active() && session.autopilot() == pilot;
             rthButton.setVisibility(!ground && vpsSource() != null ? View.VISIBLE : View.GONE);
-            rthButton.setText(running ? (pilot.isRth() ? "RTH ON" : "Misi ON") : "RTH");
+            rthButton.setText(running ? (pilot.isRth() ? "Batal RTH" : "Misi ON") : "RTH");
             rthButton.setTextColor(running ? Theme.LIME : Theme.TEXT); rthButton.setSelected(running);
             rthButton.setContentDescription(running ? "Hentikan RTH atau misi VGPS, drone hover" : "Pulang ke H memakai posisi VPS");
         }
@@ -731,7 +793,7 @@ public final class MainActivity extends Activity {
         android.util.Log.i("TelloVideoStats", "mode=" + (fpvTransport != null && session.transport() == fpvTransport ? "FPV" : "SDK")
                 + " fps=" + v.fps() + " gaps>100ms=" + t.gapsOver100Ms() + " p95=" + t.p95Ms() + " p99=" + t.p99Ms() + " max=" + t.maxMs() + " n=" + t.samples()
                 + " lastFrameAgo=" + (v.lastFrame() == 0 ? -1 : now - v.lastFrame()) + " | " + v.diagnostics()
-                + (fpvTransport == null ? "" : " | " + fpvTransport.diagnostics()));
+                + (fpvTransport == null ? "" : " | " + fpvTransport.diagnostics()) + (session.transport() instanceof UdpTransport sdk ? " | " + sdk.diagnostics() : ""));
     }
     /** Simulator only: AI ON shows a person walking in a larger practice field, seen and "detected" like the real camera. */
     private void simPerson(boolean on) {
@@ -764,7 +826,17 @@ public final class MainActivity extends Activity {
         PeopleResult result = new PeopleResult(seen, now, 40);
         latestPeople = result; flightView.people(result); follow.observe(seen, now, now);
     }
+    /** The FPV protocol reports the heading in its log, not in the state packet: {time, degrees}, or null in the other modes. */
+    private double[] fpvHeading() { return fpvTransport != null && session.transport() == fpvTransport ? fpvTransport.heading() : null; }
+    /** Heading, own speed and distance from H for follow-me, from the same position source as RTH. Also runs on the 20 Hz control thread. */
+    private void feedFollow(long now) {
+        double[] heading = fpvHeading(); if (heading != null && heading[0] > 0) follow.yaw((long) heading[0], heading[1]);
+        id.naufal.tellotouch.core.Vps.Source src = vpsSource(); id.naufal.tellotouch.core.Vps v = src == null ? null : src.vps();
+        if (id.naufal.tellotouch.core.VgpsSession.fresh(v, now) && src.problem() == null) follow.speed(v.atMs(), v.forward()); else follow.speed(now, Double.NaN);
+        follow.home(jarakH());
+    }
     private void tickFollow() {
+        long now = SystemClock.elapsedRealtime(); if (!follow.active()) feedFollow(now); flightView.target(follow.target(now));
         String ended = follow.takeEnded();
         if (ended != null) { if (session.autopilot() == followPilot) session.autopilot(null); session.policy.message(ended); }
         String shown = follow.active() ? follow.status() : null;
@@ -774,11 +846,11 @@ public final class MainActivity extends Activity {
         releaseKeys();
         if (follow.active()) { session.cancelAutopilot("Ikuti orang dimatikan. Drone hover."); updateStatus(); return; }
         String problem = session.policy.phase() != FlightPolicy.Phase.FLYING || !session.policy.armed() ? "Take off dahulu, lalu tekan Ikuti."
-                : fpvTransport != null && session.transport() == fpvTransport ? "Ikuti orang butuh mode Tello asli (SDK): mode protokol FPV tidak mengirim arah drone (yaw)."
                 : !follow.hasYaw(SystemClock.elapsedRealtime()) ? "Arah drone (yaw) dari telemetri belum masuk. Tunggu sebentar lalu coba lagi." : null;
         if (problem != null) { session.policy.message(problem); updateStatus(); return; }
         if (session.simulator()) { if (!simPersonOn) simPerson(true); }
         else if (!people.enabled()) people.enable(true);
+        if (vgps().active()) session.cancelAutopilot("RTH / misi dihentikan, ganti ikuti orang.");
         follow.start(SystemClock.elapsedRealtime()); session.autopilot(followPilot);
         session.policy.message(follow.status()); updateStatus();
     }
@@ -792,7 +864,7 @@ public final class MainActivity extends Activity {
 
     // ---- VGPS / RTH -------------------------------------------------------------------------------------------
     private id.naufal.tellotouch.core.VgpsSession vgps() { return ((TelloApplication) getApplication()).vgps; }
-    /** Protocol FPV (MVO + IMU) or the simulator. SDK mode has no position, so no VGPS there. */
+    /** FPV mode measures the position (MVO + IMU), SDK mode adds it up from the reported speeds, the simulator knows it. */
     private id.naufal.tellotouch.core.Vps.Source vpsSource() { return session.transport() instanceof id.naufal.tellotouch.core.Vps.Source s ? s : null; }
     private int vgpsRc() { return Math.max(20, Math.min(id.naufal.tellotouch.core.VgpsPilot.MAX_RC, session.speed())); }
     private void buildVgpsSettings() {
@@ -826,14 +898,14 @@ public final class MainActivity extends Activity {
             session.policy.message(simField ? "Simulator: lapangan 60×60 m untuk latihan RTH / misi VGPS." : "Simulator: ruangan latihan 4,4×4,4 m.");
         });
         vgpsSettings.addView(vgpsSimField, new LinearLayout.LayoutParams(-1, dp(40)));
-        TextView help = label("RTH & misi VGPS memakai posisi VPS drone (kamera bawah), bukan GPS. Hanya mode protokol FPV atau Simulator. Butuh lantai/tanah bertekstur dan terang, tinggi 0,5–5 m. Tidak ada penghindar rintangan. Tombol gerak, Hover atau Land menghentikannya.", 9, Theme.MUTED, false);
+        TextView help = label("RTH memakai posisi dari kamera bawah drone, bukan GPS. Mode FPV: posisi diukur, bisa mendarat di H. Mode SDK: posisi perkiraan, pulang ke sekitar H lalu hover, maks 40 m. Misi VGPS hanya di mode FPV atau Simulator. Butuh lantai/tanah bertekstur dan terang, tinggi 0,5–5 m. Tidak ada penghindar rintangan. Tombol gerak, Hover atau Land menghentikannya.", 9, Theme.MUTED, false);
         help.setPadding(dp(4), dp(4), dp(4), dp(6)); vgpsSettings.addView(help, new LinearLayout.LayoutParams(-1, -2));
         updateVgpsPanel();
     }
     private void updateVgpsPanel() {
         if (vgpsSettings == null) return;
         long now = SystemClock.elapsedRealtime(); id.naufal.tellotouch.core.Vps.Source src = vpsSource(); id.naufal.tellotouch.core.VgpsSession g = vgps();
-        String text = src == null ? "Mode ini tidak punya posisi VPS.\nPilih Menu → mode Tello asli — protokol FPV, atau Simulator." : g.status(src.vps(), now);
+        String text = src == null ? "Belum ada posisi. Hubungkan Tello, atau pilih Simulator." : g.status(src.vps(), now, src.estimated() ? src.errorM() : Double.NaN);
         if (vgpsSensors != null && vgpsSensors.running()) {
             android.location.Location l = vgpsSensors.location(); double az = vgpsSensors.azimuth();
             text += "\nGPS HP: " + (l == null ? "mencari…" : String.format(java.util.Locale.US, "±%.0f m", l.getAccuracy()))
@@ -858,16 +930,18 @@ public final class MainActivity extends Activity {
     }
     private String vgpsFlightProblem() {
         if (session.policy.phase() != FlightPolicy.Phase.FLYING || !session.policy.armed()) return "Take off dahulu.";
-        if (vpsSource() == null) return "RTH / misi VGPS butuh posisi VPS: pilih mode Tello asli — protokol FPV, atau Simulator. Mode SDK tidak mengirim posisi.";
+        if (vpsSource() == null) return "Posisi drone belum ada. Hubungkan Tello dahulu.";
         return null;
     }
     private void toggleRth() {
         releaseKeys(); id.naufal.tellotouch.core.VgpsSession g = vgps();
         if (g.active() && session.autopilot() == g.pilot()) { session.cancelAutopilot((g.pilot().isRth() ? "RTH" : "Misi VGPS") + " dihentikan. Drone hover."); updateStatus(); return; }
         String problem = vgpsFlightProblem();
-        if (problem != null) { session.policy.message(problem); updateStatus(); return; }
-        try { beginVgps(g.startRth(vpsSource(), rthMinCm, rthLand, vgpsRc(), SystemClock.elapsedRealtime())); }
-        catch (IllegalStateException e) { session.policy.message(e.getMessage()); updateStatus(); }
+        if (problem != null) { session.policy.message(problem); asisten.rthDitolak(problem); updateStatus(); return; }
+        // The simulator's training room is lower than some RTH heights: climb as far as it allows.
+        int height = session.transport() instanceof SimTransport sim ? Math.min(rthMinCm, (int) (sim.ceiling() * 100) - 20) : rthMinCm;
+        try { beginVgps(g.startRth(vpsSource(), height, rthLand, vgpsRc(), SystemClock.elapsedRealtime())); asisten.rthMulai(jarakH()); }
+        catch (IllegalStateException e) { session.policy.message(e.getMessage()); asisten.rthDitolak(e.getMessage()); updateStatus(); }
     }
     private void startVgpsMission(boolean onMap) {
         releaseKeys(); id.naufal.tellotouch.core.VgpsSession g = vgps();
@@ -881,7 +955,7 @@ public final class MainActivity extends Activity {
     }
     private void beginVgps(id.naufal.tellotouch.core.VgpsPilot pilot) {
         session.autopilot(pilot);
-        session.policy.message(pilot.isRth() ? "RTH dimulai (RC " + vgpsRc() + "). Tombol gerak, Hover atau RTH ON menghentikannya."
+        session.policy.message(pilot.isRth() ? "RTH dimulai (RC " + vgpsRc() + "). Tombol gerak, Hover atau Batal RTH menghentikannya."
                 : "Misi VGPS dimulai: " + pilot.size() + " titik (RC " + vgpsRc() + "). Tombol gerak atau Hover menghentikannya.");
         updateStatus();
     }
@@ -889,7 +963,7 @@ public final class MainActivity extends Activity {
         id.naufal.tellotouch.core.VgpsSession g = vgps(); long now = SystemClock.elapsedRealtime();
         id.naufal.tellotouch.core.Vps.Source src = vpsSource();
         String auto = g.tick(src == null ? null : src.vps(), session.policy.flightIntent(), now);
-        if (auto != null && !follow.active()) session.policy.message(auto);
+        if (auto != null && !follow.active()) session.policy.message(g.hasHome() && src != null && src.estimated() ? "H tersimpan di titik take off. RTH perkiraan siap (mode SDK)." : auto);
         id.naufal.tellotouch.core.VgpsPilot pilot = g.pilot();
         if (pilot != null) {
             for (String shot = pilot.takePhoto(); shot != null; shot = pilot.takePhoto()) {
@@ -898,6 +972,7 @@ public final class MainActivity extends Activity {
             boolean landNow = pilot.takeLand(); String outcome = pilot.takeOutcome();
             if (landNow) session.land(outcome != null ? outcome : "Tiba di H. Mendarat.");
             else if (outcome != null) session.policy.message(outcome);
+            if (pilot.finished() && pilot.isRth()) asisten.rthSelesai(pilot.reason(), landNow, session.policy.phase());
             if (pilot.finished()) { if (session.autopilot() == pilot) session.autopilot(null); g.clearPilot(); updateStatus(); }
         }
         String shown = g.active() && session.autopilot() == g.pilot() ? g.pilot().status() : null;
@@ -936,7 +1011,7 @@ public final class MainActivity extends Activity {
     private void syncVgps() {
         releaseKeys();
         if (session.policy.phase() != FlightPolicy.Phase.FLYING) { session.policy.message("Sinkron VGPS dilakukan saat drone terbang 5–15 m dari H."); return; }
-        if (vpsSource() == null) { session.policy.message("Sinkron VGPS butuh mode protokol FPV atau Simulator."); return; }
+        if (vpsSource() == null || vpsSource().estimated()) { session.policy.message("Sinkron VGPS butuh mode protokol FPV atau Simulator."); return; }
         if (!vgpsSensors.running()) { session.policy.message("Nyalakan GPS + kompas HP dahulu."); return; }
         android.location.Location l = vgpsSensors.location(); double az = vgpsSensors.azimuth();
         if (l == null) { session.policy.message("GPS HP belum dapat lokasi. Tunggu di tempat terbuka."); return; }
@@ -949,6 +1024,121 @@ public final class MainActivity extends Activity {
         } catch (IllegalArgumentException e) { session.policy.message(e.getMessage()); }
         updateStatus();
     }
+    // ---- Kopilot bersuara -------------------------------------------------------------------------------------
+    private void buildKopilot() {
+        kartuKopilot = linear(true); kartuKopilot.setPadding(dp(8), dp(6), dp(8), dp(6)); kartuKopilot.setBackground(Theme.box(Theme.PANEL, dp(12), Theme.LINE));
+        kartuKopilot.addView(label("KOPILOT SUARA", 10, Theme.LIME, true), new LinearLayout.LayoutParams(-1, dp(22)));
+        statusKopilot = label("", 10, Theme.MUTED, false); statusKopilot.setPadding(0, 0, 0, dp(4)); kartuKopilot.addView(statusKopilot, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout baris = linear(false); kartuKopilot.addView(baris);
+        tombolKopilot = button("", Theme.KEY, Theme.TEXT, v -> { asisten.aktif(!asisten.aktif()); if (asisten.aktif()) asisten.lapor(); updateKopilot(); }); weighted(baris, tombolKopilot, 40);
+        Button lapor = button("Laporan sekarang", Theme.KEY, Theme.TEXT, v -> { if (!asisten.aktif()) asisten.aktif(true); asisten.lapor(); updateKopilot(); }); lapor.setContentDescription("Minta kopilot menyebutkan baterai, tinggi, jarak, dan sinyal"); weighted(baris, lapor, 40);
+        pasangSuara = button("Pasang suara Indonesia", Theme.KEY, Theme.LIME, v -> {
+            if (session.policy.flightIntent()) { session.policy.message("Landing dahulu sebelum membuka pengaturan HP."); updateStatus(); return; }
+            // Halaman unduh suara milik Google dulu; bila tidak ada, pengaturan text-to-speech HP.
+            for (Intent buka : new Intent[]{new Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).setPackage("com.google.android.tts"), new Intent("com.android.settings.TTS_SETTINGS")})
+                try { startActivity(buka); android.widget.Toast.makeText(this, "Pilih Indonesia, lalu unduh", android.widget.Toast.LENGTH_LONG).show(); return; } catch (RuntimeException e) { android.util.Log.w("KOPILOT", "Halaman suara tidak bisa dibuka", e); }
+            session.policy.message("Buka Pengaturan HP, cari \"Text-to-speech\", lalu unduh suara Indonesia."); updateStatus();
+        }); pasangSuara.setVisibility(View.GONE); kartuKopilot.addView(pasangSuara, new LinearLayout.LayoutParams(-1, dp(40)));
+        teksKopilot = label("", 12, Theme.TEXT, false); teksKopilot.setGravity(Gravity.CENTER); teksKopilot.setPadding(dp(12), dp(5), dp(12), dp(5)); teksKopilot.setMaxWidth(dp(330)); teksKopilot.setBackground(Theme.box(0xd90d1624, dp(12), Theme.LINE)); teksKopilot.setVisibility(View.GONE);
+        teksKopilot.setClickable(false); overlay(teksKopilot); updateKopilot();
+    }
+    private void tekanTanya() {
+        releaseKeys(); if (!asisten.aktif()) asisten.aktif(true);
+        // Dialog izin mengambil fokus dan membuat drone mendarat, jadi hanya diminta di darat. Tanpa mikrofon, pertanyaannya "kamu lihat apa?".
+        if (tanya.online() && !session.policy.flightIntent() && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) { requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_TANYA); return; }
+        tanya.tekan();
+    }
+    /** Yang boleh diketahui Gemini: angka terbang saja. Tanpa lokasi, nama Wi-Fi, atau catatan layar. */
+    private org.json.JSONObject dataTanya() throws org.json.JSONException {
+        long now = SystemClock.elapsedRealtime(); Telemetry t = session.policy.telemetry(); boolean segar = session.policy.sdkReady() && t != null && t.fresh(now); org.json.JSONObject o = new org.json.JSONObject();
+        o.put("keadaan", !segar ? "belum tersambung" : switch (session.policy.phase()) { case GROUNDED, EMERGENCY -> "di darat"; case LANDING -> "mendarat"; default -> "terbang"; }); if (session.simulator()) o.put("simulator", true);
+        if (segar) { o.put("baterai", t.battery()).put("tinggi", t.heightCm() / 100.0); double jarak = jarakH(), sisa = asisten.sisaMenit(); if (!Double.isNaN(jarak)) o.put("jarakPulang", jarak); if (!Double.isNaN(sisa)) o.put("sisaMenit", sisa); }
+        int dbm = session.simulator() ? 0 : asisten.sinyal(droneNetwork); if (dbm < 0) o.put("sinyalDbm", dbm);
+        return o;
+    }
+    private void tekanSuruh() {
+        releaseKeys(); if (suruh.tahap() != id.naufal.tellotouch.suruh.SuruhDrone.Tahap.MATI) { suruh.tekan(); return; }
+        if (!suruh.diatur()) { session.policy.message("Atur server dulu di kartu Siaran, lalu tekan Suruh lagi."); updateStatus(); return; }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (session.policy.flightIntent()) { session.policy.message("Landing dahulu untuk memberi izin mikrofon"); updateStatus(); return; }
+            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQUEST_SURUH); return;
+        }
+        if (tanya.tahap() != id.naufal.tellotouch.kopilot.TanyaKopilot.Tahap.DIAM) tanya.batal(); if (voice != null) voice.stop(); suruh.tekan(); updateMicButton();
+    }
+    /** Jalan yang sama dengan tombol di layar, jadi semua pengaman FlightPolicy tetap berlaku. */
+    private final class KendaliSuruh implements id.naufal.tellotouch.suruh.Pelaksana.Kendali {
+        public FlightPolicy.Phase fase() { return session.policy.phase(); }
+        public boolean kontrolAktif() { return session.policy.armed(); }
+        public boolean dataSegar() { Telemetry t = session.policy.telemetry(); return session.policy.sdkReady() && t != null && t.fresh(SystemClock.elapsedRealtime()); }
+        public int baterai() { Telemetry t = session.policy.telemetry(); return t == null ? 0 : t.battery(); }
+        public double tinggi() { Telemetry t = session.policy.telemetry(); return t == null ? 0 : t.heightCm() / 100.0; }
+        public id.naufal.tellotouch.core.Vps.Source posisi() { return vpsSource(); }
+        public double jarakH() { return MainActivity.this.jarakH(); }
+        public boolean adaKamera() { return !session.simulator() && lastTextureFrame > 0 && SystemClock.elapsedRealtime() - lastTextureFrame < 1000; }
+        public boolean autopilotJalan() { ControlSession.Autopilot a = session.autopilot(); return a != null && !(a instanceof id.naufal.tellotouch.suruh.LangkahPilot l && l.selesai()); }
+        public void jalankan(ControlSession.Autopilot langkah) { releaseKeys(); session.autopilot(langkah); }
+        public void hover() { releaseKeys(); session.clearInput(); }
+        public void mendarat() { releaseKeys(); session.land("Suruhan suara · Landing diminta. Menunggu telemetri."); updateStatus(); }
+        public String lepasLandas() { releaseKeys(); session.takeoff(); updateStatus(); return session.policy.phase() == FlightPolicy.Phase.TAKING_OFF ? null : session.policy.note(); }
+        public String pulang() { int tinggiPulang = session.transport() instanceof SimTransport sim ? Math.min(rthMinCm, (int) (sim.ceiling() * 100) - 20) : rthMinCm; try { double jarak = MainActivity.this.jarakH(); beginVgps(vgps().startRth(vpsSource(), tinggiPulang, rthLand, vgpsRc(), SystemClock.elapsedRealtime())); asisten.rthMulai(jarak); return null; } catch (IllegalStateException e) { return e.getMessage(); } }
+        public String pergi(double utara, double timur, String nama) { try { session.autopilot(vgps().startGoTo(vpsSource(), utara, timur, nama, vgpsRc(), SystemClock.elapsedRealtime())); return null; } catch (IllegalStateException e) { return e.getMessage(); } }
+        public String ikuti(boolean nyala) { if (follow.active() != nyala) toggleFollow(); return follow.active() == nyala ? null : session.policy.note(); }
+        public String foto() { capturePhoto(); return null; }
+        public String catatan() { return session.policy.note(); }
+    }
+    private void updateKopilot() {
+        String isi = !asisten.aktif() ? "Kopilot diam." : switch (asisten.keadaan()) {
+            case SIAP -> "Siap. Memberi tahu soal baterai, sinyal, angin, dan RTH. Tanpa internet."; case MENYIAPKAN -> "Menyiapkan suara…";
+            case BELUM_ADA_SUARA -> "HP ini belum punya suara Indonesia offline. Unduh sekali saat ada internet; sementara itu pesannya tampil sebagai teks."; case GAGAL -> "Suara HP tidak bisa dibuka. Pesannya tampil sebagai teks."; };
+        if (tanya != null && asisten.aktif()) isi += tanya.online() ? "\nTombol Tanya: dijawab Gemini bila ada internet, tanpa internet menyebut benda di kamera." : "\nTombol Tanya: menyebut benda di kamera. Untuk tanya bebas, atur server di kartu Siaran.";
+        if (!isi.contentEquals(statusKopilot.getText())) statusKopilot.setText(isi);
+        String tombol = asisten.aktif() ? "Kopilot: ON" : "Kopilot: OFF"; if (!tombol.contentEquals(tombolKopilot.getText())) tombolKopilot.setText(tombol); tombolKopilot.setTextColor(asisten.aktif() ? Theme.LIME : Theme.MUTED);
+        boolean perlu = asisten.aktif() && (asisten.keadaan() == id.naufal.tellotouch.kopilot.SuaraKopilot.Keadaan.BELUM_ADA_SUARA || asisten.keadaan() == id.naufal.tellotouch.kopilot.SuaraKopilot.Keadaan.GAGAL);
+        pasangSuara.setVisibility(perlu ? View.VISIBLE : View.GONE);
+    }
+    /** Jarak drone ke titik pulang (m), NaN bila belum diketahui. */
+    private double jarakH() { id.naufal.tellotouch.core.Vps.Source s = vpsSource(); id.naufal.tellotouch.core.Vps v = s == null ? null : s.vps(); return v == null || !vgps().hasHome() ? Double.NaN : v.distanceTo(vgps().homeN(), vgps().homeE()); }
+    private long suruhPada;
+    private void tickSuruh() {
+        long now = SystemClock.elapsedRealtime(); if (now - suruhPada < 100) return; suruhPada = now; suruh.denyut();
+        if (session.autopilot() instanceof id.naufal.tellotouch.suruh.LangkahPilot l && l.selesai()) session.autopilot(null);
+    }
+    private void tickKopilot() {
+        long now = SystemClock.elapsedRealtime(); if (now - kopilotPada < 200) return; kopilotPada = now;
+        Telemetry t = session.policy.telemetry(); boolean segar = session.policy.sdkReady() && t != null && t.fresh(now), sim = session.simulator();
+        id.naufal.tellotouch.core.Vps.Source s = vpsSource(); id.naufal.tellotouch.core.Vps v = s == null ? null : s.vps(); boolean sah = id.naufal.tellotouch.core.VgpsSession.fresh(v, now);
+        id.naufal.tellotouch.fpv.FlightData fd = fpvTransport == null ? null : fpvTransport.flight();
+        asisten.denyut(new id.naufal.tellotouch.kopilot.Kopilot.Kondisi(now, session.policy.phase(), segar, t == null ? 0 : t.battery(), t == null ? 0 : t.heightCm() / 100.0, t == null ? 0 : t.flightSeconds(),
+                s != null, vgps().hasHome(), sah, jarakH(), s != null && s.estimated() ? id.naufal.tellotouch.core.VgpsSession.ESTIMATED_RANGE_M : id.naufal.tellotouch.core.VgpsPilot.GEOFENCE_M, sim ? 0 : asisten.sinyal(droneNetwork),
+                s == null ? Double.NaN : s.tiltDeg(), sah ? Math.hypot(v.vNorth(), v.vEast()) : Double.NaN, fd != null && fd.windWarning(), !session.output().moving(), session.autopilot() != null, sim || lastTextureFrame == 0 ? -1 : now - lastTextureFrame));
+        String teks = asisten.teks(); if (teks.isEmpty() && suruh != null) teks = suruh.teks();
+        if (teks.isEmpty() && tanya != null) teks = switch (tanya.tahap()) { case DIAM -> ""; case MENDENGAR -> "Mendengarkan… tekan Kirim kalau sudah."; case BERPIKIR -> "Sebentar, aku lihat dulu…"; };
+        int tampak = teks.isEmpty() ? View.GONE : View.VISIBLE; if (!teks.isEmpty() && !teks.contentEquals(teksKopilot.getText())) teksKopilot.setText(teks); if (teksKopilot.getVisibility() != tampak) teksKopilot.setVisibility(tampak);
+        if (settingsPanel.getVisibility() == View.VISIBLE) updateKopilot();
+    }
+
+    // ---- Siaran online ----------------------------------------------------------------------------------------
+    private void tickSiaran() {
+        if (session.transport() instanceof SimTransport sim) kirimSiaran.simulator(sim.x(), sim.z(), sim.height(), sim.bounds());
+        kirimSiaran.data(() -> dataSiaran(true)); panelSiaran.denyut();
+        boolean tayang = siaran.aktif(); if (siaranButton.isSelected() != tayang) { siaranButton.setSelected(tayang); siaranButton.setTextColor(tayang ? Theme.LIME : Theme.TEXT); }
+    }
+    /** Selama layar ini tidak di depan, penonton diberi tahu bahwa siaran terjeda (kecuali layar misi yang mengirim). */
+    private final Runnable siaranJeda = new Runnable() {
+        public void run() {
+            if (!resumed && !((TelloApplication) getApplication()).misiDiDepan) kirimSiaran.data(() -> dataSiaran(false));
+            handler.postDelayed(this, 1000);
+        }
+    };
+    private String dataSiaran(boolean layar) throws org.json.JSONException {
+        long now = SystemClock.elapsedRealtime(); id.naufal.tellotouch.core.VgpsSession g = vgps(); ControlSession.Autopilot auto = session.autopilot();
+        String kegiatan = auto == null ? null : auto == followPilot ? "Ikuti orang" : auto != g.pilot() ? null : g.pilot().isRth() ? "RTH pulang ke H" : "Misi VGPS titik " + Math.min(g.pilot().size(), g.pilot().index() + 1) + "/" + g.pilot().size();
+        PeopleResult dilihat = latestPeople; boolean ai = people != null && people.enabled() || simPersonOn;
+        String mode = session.simulator() || session.transport() instanceof OfflineTransport && !selectedReal ? "demo" : fpvTransport != null && session.transport() == fpvTransport ? "tello-fpv" : "tello";
+        return id.naufal.tellotouch.siaran.DataSiaran.buat(mode, layar && lastTextureFrame > 0 && now - lastTextureFrame < 1500, layar, video == null ? 0 : video.fps(), session.policy.telemetry(), now,
+                session.output(), session.speed(), session.policy.armed(), session.policy.phase(), kegiatan, ai && dilihat != null && now - dilihat.frameAt() < 2000 ? dilihat.boxes().size() : -1);
+    }
+
     private void updateMicButton() {
         if (mic == null) return;
         boolean on = voiceWanted && voice != null && (voice.listening() || voice.loading());
@@ -968,6 +1158,7 @@ public final class MainActivity extends Activity {
     }
     /** Same calls as the Take off / Land buttons, so every FlightPolicy gate (armed, battery, telemetry) still applies. */
     private void onVoice(id.naufal.tellotouch.voice.VoiceCommand.Action action, String heard) {
+        if (action == id.naufal.tellotouch.voice.VoiceCommand.Action.STOP) { suruh.stop(); return; }
         if (!voiceWanted || !resumed || !focused) return;
         releaseKeys();
         if (action == id.naufal.tellotouch.voice.VoiceCommand.Action.TAKEOFF) {
@@ -1095,6 +1286,8 @@ public final class MainActivity extends Activity {
             else session.policy.message("Izin lokasi presisi ditolak: RTH tetap bisa, tetapi Sinkron VGPS dan peta tidak.");
             updateVgpsPanel();
         }
+        if (request == REQUEST_SURUH && grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) tekanSuruh();
+        if (request == REQUEST_TANYA) tanya.tekan(); // ditolak pun tetap dijawab, hanya tanpa suara
         if (request == REQUEST_MIC) {
             if (grants.length > 0 && grants[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) { voiceWanted = true; if (resumed) voice.start(); }
             else session.policy.message("Izin mikrofon ditolak; perintah suara tidak aktif");
@@ -1124,7 +1317,7 @@ public final class MainActivity extends Activity {
     private void help() {
         if (session.policy.flightIntent()) { session.policy.message("Landing dahulu sebelum membuka panduan lengkap."); return; }
         new AlertDialog.Builder(this).setTitle("SKOM DRONE / author: zekken")
-            .setMessage("Mulai: Aktifkan kontrol → Take off → tahan tombol → Land.\n\nW/S: maju / mundur\nA/D: geser kiri / kanan\nQ/E: putar kiri / kanan\nR/F: naik / turun\n\nBisa tekan beberapa tombol sekaligus. Lepas jari untuk hover. Pelan = RC 25; Normal = 40. Menu → Custom: geser 1–100 atau tekan −/+, lalu Terapkan. Semua arah, naik/turun dan putar memakai angka ini; bukan km/jam. Angka custom diingat, tetapi aplikasi mulai ulang pada Pelan 25.\n\nKeyboard USB/Bluetooth: WASD QERF, T take off, L land, Space hover.\n\nPerintah suara: tekan Mic di bilah bawah sampai Mic ON. Ucapkan \"take off\" setelah Aktifkan kontrol, dan \"landing\" atau \"land\" untuk mendarat. Bahasa Inggris, offline tanpa internet. Ucapkan perintahnya saja, lalu diam sebentar. Take off lewat suara tetap memakai pengaman yang sama dengan tombol. Mic mati saat aplikasi ditinggalkan.\n\nIkuti orang (eksperimen): saat terbang, arahkan kamera ke orang lalu tekan Ikuti. Drone hanya memutar badan dan maju/mundur untuk menjaga jarak (Menu: 2,5 / 3,5 / 5 m), tidak naik/turun dan tidak bergeser samping. Tidak ada penghindar rintangan: drone bisa menabrak pohon atau tembok di jalurnya. Tombol gerak mana pun, Hover, Land atau perintah suara landing langsung menghentikannya. Bila orang hilang, drone diam di tempat dan hanya menoleh; setelah 6 detik ikuti berhenti. Hanya mode Tello asli (SDK). Latihan: Simulator → AI ON memunculkan orang simulasi.\n\nRTH / VGPS (eksperimen, mode protokol FPV atau Simulator): posisi diambil dari VPS drone (kamera bawah), seperti Tello FPV. H tersimpan otomatis saat take off. Tombol RTH: naik ke tinggi minimum (Menu), menghadap H, terbang pulang, lalu mendarat atau hover. Misi VGPS menerbangkan rencana terakhir dari Misi → Rencana (Lurus, Persegi, dst.) dengan posisi VPS. Sinkron VGPS (opsional): berdiri di H, GPS + kompas ON, terbangkan drone 5–15 m, arahkan kamera belakang HP ke drone, tekan Sinkron; setelah itu posisi drone tampil sebagai koordinat dan misi bisa memakai H satelit. Batas: VPS butuh permukaan bertekstur dan terang, tinggi rendah; di atas air, lantai polos/mengkilap, gelap atau angin kencang posisi hilang dan autopilot berhenti (drone hover). Batas 60 m dari H. Tidak ada penghindar rintangan. Tombol gerak, Hover, Land atau RTH ON menghentikannya.\n\nAI Orang: tekan ON untuk kotak orang dan skor pada kamera Tello. Model EfficientDet-Lite0 INT8 berjalan offline di HP. Simulator tidak memiliki orang/kamera untuk dideteksi. Deteksi tidak mengendalikan drone dan bisa melewatkan orang kecil, gelap, atau tertutup.\n\nSuara ON/OFF: tombol speaker di sebelah AI. Suara MP3 berulang selama orang terdeteksi pada kamera live. Pilih suaranya di Media → Suara orang (Kakashi \"Tolong, itu ada orang woi!\" atau suara asli). Berhenti saat tidak ada orang, AI OFF, kamera terputus, atau aplikasi kehilangan fokus. Pilihan suara diingat; volume mengikuti volume media HP.\n\nMode simulator untuk latihan tanpa drone. Aplikasi tidak menghindari tembok. Gunakan propeller guard dan ruang yang cukup.\n\nSaat aplikasi kehilangan fokus, kontrol dinetralkan dan landing diminta. Landing hanya ditampilkan selesai setelah telemetri mendukungnya.")
+            .setMessage("Mulai: Aktifkan kontrol → Take off → tahan tombol → Land.\n\nW/S: maju / mundur\nA/D: geser kiri / kanan\nQ/E: putar kiri / kanan\nR/F: naik / turun\n\nBisa tekan beberapa tombol sekaligus. Lepas jari untuk hover. Pelan = RC 25; Normal = 40. Menu → Custom: geser 1–100 atau tekan −/+, lalu Terapkan. Semua arah, naik/turun dan putar memakai angka ini; bukan km/jam. Angka custom diingat, tetapi aplikasi mulai ulang pada Pelan 25.\n\nKeyboard USB/Bluetooth: WASD QERF, T take off, L land, Space hover.\n\nPerintah suara: tekan Mic di bilah bawah sampai Mic ON. Ucapkan \"take off\" setelah Aktifkan kontrol, dan \"landing\" atau \"land\" untuk mendarat. Bahasa Inggris, offline tanpa internet. Ucapkan perintahnya saja, lalu diam sebentar. Take off lewat suara tetap memakai pengaman yang sama dengan tombol. Mic mati saat aplikasi ditinggalkan.\n\nIkuti orang (eksperimen): saat terbang, arahkan kamera ke orang lalu tekan Ikuti. Drone hanya memutar badan dan maju/mundur untuk menjaga jarak (Menu: 2,5 / 3,5 / 5 m), tidak naik/turun dan tidak bergeser samping. Tidak ada penghindar rintangan: drone bisa menabrak pohon atau tembok di jalurnya. Tombol gerak mana pun, Hover, Land atau perintah suara landing langsung menghentikannya. Bila orang hilang, drone diam di tempat dan hanya menoleh; setelah 6 detik ikuti berhenti. Hanya mode Tello asli (SDK). Latihan: Simulator → AI ON memunculkan orang simulasi.\n\nRTH / VGPS (eksperimen, mode protokol FPV atau Simulator): posisi diambil dari VPS drone (kamera bawah), seperti Tello FPV. H tersimpan otomatis saat take off. Tombol RTH: naik ke tinggi minimum (Menu), menghadap H, terbang pulang, lalu mendarat atau hover. Misi VGPS menerbangkan rencana terakhir dari Misi → Rencana (Lurus, Persegi, dst.) dengan posisi VPS. Sinkron VGPS (opsional): berdiri di H, GPS + kompas ON, terbangkan drone 5–15 m, arahkan kamera belakang HP ke drone, tekan Sinkron; setelah itu posisi drone tampil sebagai koordinat dan misi bisa memakai H satelit. Batas: VPS butuh permukaan bertekstur dan terang, tinggi rendah; di atas air, lantai polos/mengkilap, gelap atau angin kencang posisi hilang dan autopilot berhenti (drone hover). Batas 60 m dari H. Tidak ada penghindar rintangan. Tombol gerak, Hover, Land atau Batal RTH menghentikannya.\n\nAI Orang: tekan ON untuk kotak orang dan skor pada kamera Tello. Model EfficientDet-Lite0 INT8 berjalan offline di HP. Simulator tidak memiliki orang/kamera untuk dideteksi. Deteksi tidak mengendalikan drone dan bisa melewatkan orang kecil, gelap, atau tertutup.\n\nSuara ON/OFF: tombol speaker di sebelah AI. Suara MP3 berulang selama orang terdeteksi pada kamera live. Pilih suaranya di Media → Suara orang (Kakashi \"Tolong, itu ada orang woi!\" atau suara asli). Berhenti saat tidak ada orang, AI OFF, kamera terputus, atau aplikasi kehilangan fokus. Pilihan suara diingat; volume mengikuti volume media HP.\n\nMode simulator untuk latihan tanpa drone. Aplikasi tidak menghindari tembok. Gunakan propeller guard dan ruang yang cukup.\n\nSaat aplikasi kehilangan fokus, kontrol dinetralkan dan landing diminta. Landing hanya ditampilkan selesai setelah telemetri mendukungnya.")
             .setNeutralButton("Foto / video", (d, w) -> new AlertDialog.Builder(this).setTitle("Foto / video · SKOM DRONE")
                     .setMessage("Kamera menjadi latar seluruh layar. Tombol WASD dan Q/E/R/F transparan dan dapat ditahan bersama. Menu kiri atas berisi mode, koneksi, kecepatan dan panduan.\n\nFoto dan Rekam/Stop selalu tersedia di kanan atas. Tekan Media untuk Format dan Hasil. Tekan tombol Media lagi, Tutup media, atau Back untuk menutup panel. Menu penerbangan dan media tetap di layar yang sama, sehingga membuka menu tidak memutus kontrol.\n\nFormat Asli: kamera bersih tanpa kotak AI.\nFormat AI: kamera dengan kotak deteksi orang.\nFormat Keduanya: dua file dengan nama sesi yang sama.\n\nFoto JPG: Pictures/TelloTouch/Asli atau AI.\nVideo MP4: Movies/TelloTouch/Asli atau AI.\nHasil terlihat di Galeri HP.\n\nVideo asli mempertahankan stream kamera dan cocok untuk diproses jadi 3D di laptop. Video AI maksimal 960 px dan 10 fps, tanpa suara. Kotak video memakai hasil deteksi terbaru, dapat terlambat atau keliru. Rekaman selesai saat aplikasi kehilangan fokus atau kamera terputus.\n\nFoto AI dianalisis dari foto yang diambil. Simulator tidak menghasilkan foto/video drone.")
                     .setPositiveButton("Mengerti", null).show())
@@ -1134,7 +1327,7 @@ public final class MainActivity extends Activity {
     private void fpvInfo(){
         if(session.policy.flightIntent()){session.policy.message("Mendarat dahulu untuk membuka diagnostik FPV.");return;}
         String timing=video==null?"Belum ada video":video.frameTiming().toString();
-        String report="SKOM DRONE 1.15.2 · "+previewMode.label+" · Video "+(smoothVideo?"Lancar":"Bersih")+"\n"+android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL+"\n"+(video==null?"Kamera belum tersambung":video.diagnostics())+(fpvTransport==null?"":"\n"+fpvTransport.diagnostics())+"\nJarak waktu frame: "+timing+"\n"+(media==null?"":media.diagnostics())+"\nStatistik lokal; bukan latency kamera-ke-layar.";
+        String report="SKOM SIARAN 2.5.0 · "+previewMode.label+" · Video "+(smoothVideo?"Lancar":"Bersih")+"\n"+android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL+"\n"+(video==null?"Kamera belum tersambung":video.diagnostics())+(fpvTransport==null?"":"\n"+fpvTransport.diagnostics())+(session.transport() instanceof UdpTransport sdk?"\n"+sdk.diagnostics():"")+"\nRespons stik: "+session.response().label+" · RC "+session.speed()+"\nJarak waktu frame: "+timing+"\n"+(media==null?"":media.diagnostics())+"\nStatistik lokal; bukan latency kamera-ke-layar.";
         new AlertDialog.Builder(this).setTitle("Info FPV").setMessage(report).setNeutralButton("Salin",(d,w)->{android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TelloTouch FPV",report));}).setPositiveButton("Tutup",null).show();
     }
     private InputState.Key movement(int code) {
@@ -1166,18 +1359,21 @@ public final class MainActivity extends Activity {
         if (session != null) { keyboardDown.clear(); releaseKeys(); session.foreground(resumed && hasFocus); }
     }
     @Override public void onResume() {
-        super.onResume(); resumed = true;
+        super.onResume(); resumed = true; handler.removeCallbacks(siaranJeda);
+        if (asisten.keadaan() == id.naufal.tellotouch.kopilot.SuaraKopilot.Keadaan.BELUM_ADA_SUARA) asisten.cariSuara(); // mungkin baru dipasang di pengaturan
+        asisten.mikrofon(bicara -> { if (voice != null) voice.quiet(bicara); if (suruh != null) suruh.hpBicara(bicara); });
         // Android may preserve the focused Window on recreation without a new focus callback.
         updateFocus(getWindow().getDecorView().hasWindowFocus()); handler.post(render); startVideo();
         if (voiceWanted && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) voice.start();
         updateMicButton(); if (connectionArt != null) connectionArt.resumed(connectionPage.getVisibility() == View.VISIBLE);
         if (vgpsSensorsWanted && vgpsSensors != null && vgpsSensors.start() != null) vgpsSensorsWanted = false;
     }
-    @Override public void onPause() { resumed = false; releaseWifiLock(); if (vgpsSensors != null) vgpsSensors.stop(); if (connectionArt != null) connectionArt.resumed(false); if (voice != null) voice.stop(); updateMicButton(); if (personSound != null) personSound.audible(false); if (voicePreview != null) { voicePreview.release(); voicePreview = null; } handler.removeCallbacks(render); releaseKeys(); session.foreground(false); stopVideo(); super.onPause(); }
+    @Override public void onPause() { resumed = false; suruh.matikan(null); tanya.batal(); asisten.diam(); releaseWifiLock(); if (vgpsSensors != null) vgpsSensors.stop(); if (connectionArt != null) connectionArt.resumed(false); if (voice != null) voice.stop(); updateMicButton(); if (personSound != null) personSound.audible(false); if (voicePreview != null) { voicePreview.release(); voicePreview = null; } handler.removeCallbacks(render); handler.postDelayed(siaranJeda, 1000); releaseKeys(); session.foreground(false); stopVideo(); super.onPause(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putBoolean("custom_speed_selected", customSelected); super.onSaveInstanceState(state);
     }
-    @Override public void onDestroy() { handler.removeCallbacks(render); stopVideo(); if (media != null) media.close(); if (people != null) people.close(); if (personSound != null) personSound.close(); if (voice != null) voice.close(); super.onDestroy(); }
+    @Override public void onDestroy() {
+        handler.removeCallbacks(render); handler.removeCallbacks(siaranJeda); kirimSiaran.tutup(); tanya.close(); suruh.close(); if (isFinishing()) { siaran.berhenti("keluar dari Tello"); ((TelloApplication) getApplication()).tutupAsisten(); } stopVideo(); if (media != null) media.close(); if (people != null) people.close(); if (personSound != null) personSound.close(); if (voice != null) voice.close(); super.onDestroy(); }
     @Override public void onBackPressed() {
         if (mediaPanel.getVisibility() == View.VISIBLE || settingsPanel.getVisibility() == View.VISIBLE) { closePanels(); return; }
         if (session.policy.flightIntent()) { releaseKeys(); session.land("Landing diminta sebelum keluar. Tunggu konfirmasi."); }

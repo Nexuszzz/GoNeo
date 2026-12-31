@@ -46,6 +46,9 @@ public final class FlightView extends View {
     private java.util.List<PersonBox> simTruth; private String followText;
     /** Ground-truth simulated people to draw in the training room, or null. */
     public void simPeople(java.util.List<PersonBox> value) { simTruth = value; postInvalidateOnAnimation(); }
+    private PersonBox target;
+    /** The person being followed, drawn stronger than the others, or null. */
+    public void target(PersonBox value) { if (target != value) { target = value; postInvalidateOnAnimation(); } }
     /** Follow-me status badge, or null to hide. */
     public void follow(String value) { if (!java.util.Objects.equals(followText, value)) { followText = value; postInvalidateOnAnimation(); } }
     public void aiStatus(String value) { aiStatus = value;textAt=-1000;postInvalidateOnAnimation(); }
@@ -144,13 +147,14 @@ public final class FlightView extends View {
             rect.set(fit.left() + person.left() * fit.width(), fit.top() + person.top() * fit.height(),
                     fit.left() + person.right() * fit.width(), fit.top() + person.bottom() * fit.height());
             if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= w || rect.top >= h) { labelIndex++; continue; }
-            p.setShader(null); p.setColor(Theme.LIME); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(dp(2));
+            boolean followed = person == target;
+            p.setShader(null); p.setColor(followed ? Theme.AMBER : Theme.LIME); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(dp(followed ? 4 : 2));
             c.drawRect(rect, p); p.setStyle(Paint.Style.FILL);
-            String label=personLabels[labelIndex++];
+            String label=personLabels[labelIndex++]; if (followed) label = "Diikuti";
             float x = Math.max(dp(3), Math.min(w - dp(90), rect.left));
             float y = Math.max(dp(3), Math.min(h - dp(25), rect.top));
             p.setColor(0xe6111c2b); c.drawRoundRect(x, y, x + dp(88), y + dp(22), dp(4), dp(4), p);
-            text(c, label, x + dp(5), y + dp(15), 10, Theme.LIME, true);
+            text(c, label, x + dp(5), y + dp(15), 10, followed ? Theme.AMBER : Theme.LIME, true);
         }
     }
     /** Simulated person seen through the virtual camera (same projection as its emulated AI boxes). */

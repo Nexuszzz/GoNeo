@@ -20,6 +20,10 @@ public final class FlightInput {
     private double[] smoothed = new double[4];
     private long lastSmoothAt = 0;
     private double gain = .25;
+    /** Strongest stick a measured voice move may use. */
+    public static final double AUTO_MAX = .5;
+    private double[] auto = new double[4];
+    private long autoAt;
 
     public synchronized void foreground(boolean yes) {
         foreground = yes;
@@ -31,6 +35,8 @@ public final class FlightInput {
             enabled = true;
             keys = "";
             touchYaw = 0;
+            auto = new double[4];
+            autoAt = 0;
             analog = new double[4];
             smoothed = new double[4];
             touchedAt = 0;
@@ -44,6 +50,8 @@ public final class FlightInput {
         enabled = false;
         keys = "";
         touchYaw = 0;
+        auto = new double[4];
+        autoAt = 0;
         analog = new double[4];
         smoothed = new double[4];
         touchedAt = 0;
@@ -56,6 +64,8 @@ public final class FlightInput {
     public synchronized void instantNeutral(long now) {
         keys = "";
         touchYaw = 0;
+        auto = new double[4];
+        autoAt = 0;
         analog = new double[4];
         smoothed = new double[4];
         lastSmoothAt = now;
@@ -107,6 +117,27 @@ public final class FlightInput {
         return gain;
     }
 
+    /** True while the pilot himself moves any stick or key. */
+    public synchronized boolean pilotMoving(long now) {
+        for (double v : sample(now)) if (Math.abs(v) > 1e-3) return true;
+        return false;
+    }
+
+    /**
+     * Sticks of a short measured move that the pilot asked for by voice: [roll, pitch, throttle, yaw]. They only count while
+     * control is armed, the screen is alive (same 250 ms deadman) and the pilot touches nothing; otherwise false is returned
+     * and the caller must give up.
+     */
+    public synchronized boolean autopilot(double[] axes, long now) {
+        if (!enabled() || !fresh(now) || pilotMoving(now) || axes == null || axes.length != 4) { auto = new double[4]; autoAt = 0; return false; }
+        for (int i = 0; i < 4; i++) auto[i] = Double.isFinite(axes[i]) ? Math.max(-AUTO_MAX, Math.min(AUTO_MAX, axes[i])) : 0;
+        autoAt = now;
+        return true;
+    }
+
+    /** What was sent last, for dead reckoning. */
+    public synchronized double[] sent() { return smoothed.clone(); }
+
     /** Instantaneous raw normalized axes (used by UI meter & deterministic tests). */
     public synchronized double[] sample(long now) {
         if (!enabled()) return new double[4];
@@ -154,6 +185,11 @@ public final class FlightInput {
             smoothed = new double[4];
             lastSmoothAt = now;
             return new double[4];
+        }
+        if (withinTtl(autoAt, now) && !pilotMoving(now)) { // already ramped by the move itself
+            smoothed = auto.clone();
+            lastSmoothAt = now;
+            return smoothed.clone();
         }
         double dt = lastSmoothAt == 0 || now <= lastSmoothAt ? 0.05 : Math.min(0.15, (now - lastSmoothAt) / 1000.0);
         lastSmoothAt = now;

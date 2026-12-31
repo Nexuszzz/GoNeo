@@ -1,0 +1,5 @@
+# Rahasia dan hasil pasang tidak pernah ikut
+.env*
+!.env.example
+.vercel/
+node_modules/

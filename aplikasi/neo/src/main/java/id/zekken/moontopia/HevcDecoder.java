@@ -23,6 +23,8 @@ public final class HevcDecoder {
         void format(int width, int height);
         void rendered();
         default void needKeyframe() {}
+        /** Decoder tanpa keyframe dimulai ulang; gambar terisi lagi dari awal. */
+        default void restarted() {}
         default void log(String message) {}
         default void error(String message, boolean wasBootstrap) {}
     }
@@ -45,7 +47,14 @@ public final class HevcDecoder {
     private byte[] configuration;
     private boolean codecBootstrapped;
     private boolean usingSoftwareBootstrap;
-    private int bootstrapInputs;
+    private int bootstrapInputs, bootstrapOutputs, bootstrapRestarts, restartEpoch = -1;
+    /**
+     * Tanpa keyframe, c2.android.hevc.decoder bisa berhenti mengeluarkan gambar selamanya setelah beberapa frame hilang
+     * berdekatan (terukur di emulator Android 16). Memulai ulang decoder membuatnya mengisi gambar lagi dari awal.
+     */
+    private static final int STALLED_INPUTS = 15, SILENT_INPUTS = 60, STABLE_OUTPUTS = 90, MAX_RESTARTS = 10;
+    /** Mulai ulang yang tidak menghasilkan satu gambar pun dihitung lebih berat, supaya konfigurasi salah cepat diganti. */
+    private static final int SILENT_RESTART_COST = 4;
     public volatile long rendered, lastFrame, offered, decodedInputs, decoderErrors, droppedNoSurface, bgDecoded, surfaceSwaps;
     public volatile long renderedCurrent, offeredCurrent, inputsCurrent;
     public int generation() { return generation; }
@@ -198,7 +207,7 @@ public final class HevcDecoder {
         codecEpoch = -1;
         codecBootstrapped = false;
         usingSoftwareBootstrap = false;
-        bootstrapInputs = 0;
+        bootstrapInputs = bootstrapOutputs = 0;
     }
 
     private MediaFormat buildFormat(int w, int h, byte[] csd, int sampleLen, boolean lowLatency) {
@@ -339,8 +348,8 @@ public final class HevcDecoder {
                                     codec.queueInputBuffer(input, 0, frame.data.length, frame.timeUs,
                                             frame.keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
                                     decodedInputs++;
-                                    if (codecBootstrapped && ++bootstrapInputs >= 150) {
-                                        throw new IllegalStateException("O4 GDR: 150 input tanpa output awal");
+                                    if (codecBootstrapped && ++bootstrapInputs >= (bootstrapOutputs > 0 ? STALLED_INPUTS : SILENT_INPUTS)) {
+                                        throw new IllegalStateException("GDR: gambar membeku, " + bootstrapInputs + " input tanpa output");
                                     }
                                     synchronized (this) { if (version == generation && surface == target) inputsCurrent++; }
                                 } else {
@@ -380,6 +389,7 @@ public final class HevcDecoder {
                     boolean wasBoot = codecBootstrapped || (frame != null && frame.bootstrap);
                     decoderErrors++;
                     lastError = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                    if (codecBootstrapped && restartBootstrap(version)) continue;
                     emitLog("Error MediaCodec: " + lastError);
                     release();
                     lost(version);
@@ -394,8 +404,23 @@ public final class HevcDecoder {
         }
     }
 
+    /** @return true bila decoder tanpa keyframe boleh langsung dimulai ulang dengan konfigurasi yang sama. */
+    private boolean restartBootstrap(int version) {
+        if (restartEpoch != version) { restartEpoch = version; bootstrapRestarts = 0; }
+        bootstrapRestarts += bootstrapOutputs > 0 ? 1 : SILENT_RESTART_COST;
+        if (bootstrapRestarts > MAX_RESTARTS) return false;
+        emitLog("Decoder dimulai ulang (" + lastError + ")");
+        release();
+        Listener l = listener;
+        if (l != null) l.restarted();
+        return true;
+    }
+
     private void present(int index, int version, Surface target) {
-        if (codecBootstrapped) bootstrapInputs = 0;
+        if (codecBootstrapped) {
+            bootstrapInputs = 0;
+            if (++bootstrapOutputs >= STABLE_OUTPUTS) bootstrapRestarts = 0;
+        }
         boolean current = version == generation && surface == target;
         boolean doRender = current && renderEnabled;
         codec.releaseOutputBuffer(index, doRender);
@@ -420,7 +445,7 @@ public final class HevcDecoder {
                 + " offeredLifetime=" + offered + " inLifetime=" + decodedInputs + " outLifetime=" + rendered
                 + " bgDecoded=" + bgDecoded + " swaps=" + surfaceSwaps + " render=" + renderEnabled
                 + " frameAgeMs=" + (lastFrame == 0 ? -1 : Math.max(0, System.nanoTime() / 1_000_000L - lastFrame))
-                + " size=" + width + "x" + height + " noSurf=" + droppedNoSurface
+                + " gdrRestarts=" + bootstrapRestarts + " size=" + width + "x" + height + " noSurf=" + droppedNoSurface
                 + " queuePeak=" + queuePeak + " queueOverflow=" + fullDrops + " errs=" + decoderErrors
                 + (lastError.isEmpty() ? "" : " lastErr=" + lastError);
     }

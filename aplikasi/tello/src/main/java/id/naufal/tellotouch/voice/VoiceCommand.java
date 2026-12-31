@@ -12,7 +12,8 @@ import java.util.regex.Pattern;
  * and the same command was not accepted within {@link #REPEAT_MS}.
  */
 public final class VoiceCommand {
-    public enum Action { TAKEOFF, LAND }
+    /** STOP is only reported while the drone is being told what to do by voice; see {@link VoiceControl#listenForStop}. */
+    public enum Action { TAKEOFF, LAND, STOP }
     public static final String[] COMMANDS = {"take off", "land", "landing", "lending"};
     /** Short, common English words the small model knows; they absorb chatter and noise. */
     private static final String[] DECOYS = {
@@ -62,6 +63,8 @@ public final class VoiceCommand {
         if (action == null) return null;
         return minConfidence(json) >= (action == Action.LAND ? MIN_LAND_CONFIDENCE : MIN_CONFIDENCE) ? action : null;
     }
+    /** "stop", also said twice. A false alarm only makes the drone hover, so it does not need to be certain. */
+    public static boolean stop(String json) { return text(json).matches("(stop ?){1,4}") && minConfidence(json) >= .5; }
     /** Classify and suppress an immediate repeat of the same command (echo, or the user repeating it). */
     public synchronized Action accept(String json, long nowMs) {
         Action action = classify(json);

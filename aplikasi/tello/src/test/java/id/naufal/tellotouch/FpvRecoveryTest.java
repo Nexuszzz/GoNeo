@@ -98,6 +98,7 @@ public final class FpvRecoveryTest {
     @Test public void streamRefreshKeepsRcFlowAndIsRateLimited() throws Exception {
         AtomicLong now=new AtomicLong(1000);Fake fake=new Fake();
         try(ControlSession s=new ControlSession(now::get)){
+            s.response(StickShaper.Response.LANGSUNG); // this clock stands still, so a ramp would never build up
             assertFalse(s.refreshVideo());assertTrue(s.connect(fake));await(()->s.policy.sdkReady()&&s.policy.telemetry()!=null);
             s.arm();s.takeoff();await(()->s.policy.phase()==FlightPolicy.Phase.FLYING);s.key("test",InputState.Key.W,true);
             await(()->s.output().pitch()>0);int before=fake.commands.size();assertTrue(s.refreshVideo());assertFalse(s.refreshVideo());
